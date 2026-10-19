@@ -1,0 +1,25 @@
+# ROS 2 build artifacts
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Submodules / external repositories (built locally)
+PX4-Autopilot/
+Micro-XRCE-DDS-Agent/
+ros2_ws/src/px4_msgs/
+ros2_ws/src/px4_ros_com/
+ros2_ws/src/ros_gz/
+
+# Python / C++ cache
+__pycache__/
+*.pyc
+*.o
+*.so
+.vscode/
+.idea/
+
+# Models and large weights
+*.onnx
+*.bin
+*.xml
+!models/sample_*
