@@ -22,4 +22,11 @@ __pycache__/
 *.onnx
 *.bin
 *.xml
+!**/package.xml
 !models/sample_*
+
+# Rosbags & Media
+bags/
+*.mcap
+*.db3
+*.mp4

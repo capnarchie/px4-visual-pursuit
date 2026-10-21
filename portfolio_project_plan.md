@@ -120,14 +120,14 @@ Each week has: **Steps**, **Done means** (the definition of done), **Pitfalls**,
 
 ### Week 2: World, moving target, camera bridge, ground truth, rosbags
 **Steps**
-1. Create `pursuit_bringup/worlds/pursuit.sdf`: a flat ground plane, sun, and a **target car model** (any simple box car, or a Gazebo Fuel vehicle model). Colour it bright red for week 3.
-2. Add the **`VelocityControl`** system plugin to the target so it moves when it receives a `cmd_vel` twist. Add a **`PosePublisher`** system for ground-truth pose.
-3. Launch PX4 with your world (PX4 accepts a world name through an env var such as `PX4_GZ_WORLD`; check your release's docs for how custom worlds are found).
-4. **Bridges** (`ros_gz_bridge` with a YAML config in `pursuit_bringup`): camera image + camera_info (Gazebo → ROS), target cmd_vel (ROS → Gazebo), target pose (Gazebo → ROS). Find exact topic names with `gz topic -l`.
-5. **Lower the camera load:** copy the x500 camera model into your package and set 640×480 at 20–30 Hz.
-6. Write `pursuit_target_driver` (C++): path modes `circle`, `figure8`, `random_walk` with ROS parameters for speed and radius.
-7. Write one launch file that starts the agent, PX4 (headless), bridges, target driver and RViz/`rqt_image_view`.
-8. **Record rosbags** (`ros2 bag record` of image, camera_info, drone odometry, target pose). You'll replay these for detector work later without running the sim.
+- [x] 1. Create `pursuit_bringup/worlds/pursuit.sdf`: a flat ground plane, sun, and a **target car model** (any simple box car, or a Gazebo Fuel vehicle model). Colour it bright red for week 3.
+- [x] 2. Add the **`VelocityControl`** system plugin to the target so it moves when it receives a `cmd_vel` twist. Add a **`PosePublisher`** system for ground-truth pose.
+- [x] 3. Launch PX4 with your world (PX4 accepts a world name through an env var such as `PX4_GZ_WORLD`; check your release's docs for how custom worlds are found).
+- [x] 4. **Bridges** (`ros_gz_bridge` with a YAML config in `pursuit_bringup`): camera image + camera_info (Gazebo → ROS), target cmd_vel (ROS → Gazebo), target pose (Gazebo → ROS). Find exact topic names with `gz topic -l`.
+- [x] 5. **Lower the camera load:** copy the x500 camera model into your package and set 640×480 at 20–30 Hz.
+- [x] 6. Write `pursuit_target_driver` (C++): path modes `circle`, `figure8`, `random_walk` with ROS parameters for speed and radius.
+- [x] 7. Write one launch file that starts the agent, PX4 (headless), bridges, target driver and RViz/`rqt_image_view`.
+- [x] 8. **Record rosbags** (`ros2 bag record` of image, camera_info, drone odometry, target pose). You'll replay these for detector work later without running the sim.
 
 **Done means:** a single `ros2 launch` gives you a drone hovering while a red car drives a figure-8, with the camera image showing in `rqt_image_view`. At least 3 rosbags recorded.
 **Pitfalls:** check that the image actually renders headless on the iGPU (Mesa/EGL). If it's black or empty, try running with the GUI once. Pose topics give the target's pose in the **Gazebo world frame (ENU)**, while PX4 odometry is in a **local NED frame** with its origin at the spawn point. Write the transform down.

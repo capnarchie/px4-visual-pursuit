@@ -1,0 +1,42 @@
+# Bridge configuration between Gazebo Harmonic and ROS 2
+# Format:
+#   - ros_topic_name: "/ros/topic"
+#     gz_topic_name: "/gz/topic"
+#     ros_type_name: "ros_msgs/msg/Type"
+#     gz_type_name: "gz.msgs.Type"
+#     direction: [GZ_TO_ROS | ROS_TO_GZ | BIDIRECTIONAL]
+
+# 1. Forward Camera Image (Gazebo -> ROS 2)
+- ros_topic_name: "/camera/image_raw"
+  gz_topic_name: "/camera"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+
+# 2. Camera Optical Info (Gazebo -> ROS 2)
+- ros_topic_name: "/camera/camera_info"
+  gz_topic_name: "/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+
+# 3. Target Vehicle Control (ROS 2 -> Gazebo)
+- ros_topic_name: "/target/cmd_vel"
+  gz_topic_name: "/target/cmd_vel"
+  ros_type_name: "geometry_msgs/msg/Twist"
+  gz_type_name: "gz.msgs.Twist"
+  direction: ROS_TO_GZ
+
+# 4. Target Ground-Truth Pose (Gazebo -> ROS 2)
+- ros_topic_name: "/target/ground_truth/pose"
+  gz_topic_name: "/target/pose"
+  ros_type_name: "geometry_msgs/msg/PoseStamped"
+  gz_type_name: "gz.msgs.Pose"
+  direction: GZ_TO_ROS
+
+# 5. Simulation Clock (Gazebo -> ROS 2)
+- ros_topic_name: "/clock"
+  gz_topic_name: "/clock"
+  ros_type_name: "rosgraph_msgs/msg/Clock"
+  gz_type_name: "gz.msgs.Clock"
+  direction: GZ_TO_ROS

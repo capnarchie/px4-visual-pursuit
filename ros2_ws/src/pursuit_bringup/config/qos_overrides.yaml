@@ -1,0 +1,12 @@
+# QoS overrides for ros2 bag record to properly record PX4 best-effort topics
+/fmu/out/vehicle_odometry:
+  history: keep_last
+  depth: 10
+  reliability: best_effort
+  durability: volatile
+
+/fmu/out/vehicle_status:
+  history: keep_last
+  depth: 10
+  reliability: best_effort
+  durability: volatile

@@ -35,18 +35,23 @@ colcon build
 source install/setup.bash
 ```
 
-### Run Simulation & Offboard Square Mission
-In three separate terminals:
+### Run Full Pursuit Simulation (Week 2)
+Launch Gazebo, PX4 SITL, bridges, moving target in circle mode, and offboard hover with camera view:
 ```bash
-# Terminal 1: DDS Agent
-MicroXRCEAgent udp4 -p 8888
-
-# Terminal 2: PX4 Simulation
-cd PX4-Autopilot && make px4_sitl gz_x500_mono_cam
-
-# Terminal 3: Flight Node
 source /opt/ros/kilted/setup.bash && source ros2_ws/install/setup.bash
-ros2 run drone_control offboard_square
+ros2 launch pursuit_bringup pursuit.launch.py
+```
+
+### Dataset Recording & Replay
+```bash
+# Record a scenario (e.g. circle, figure8)
+./record_scenario.sh bag_circle circle 1.0 20 2.5
+
+# Replay bag with live camera viewer
+./play_bag.sh bags/bag_circle
+
+# Export any rosbag to MP4 video
+python3 tools/bag_to_video.py bags/bag_circle
 ```
 
 To cleanly stop all simulation processes:
@@ -58,4 +63,6 @@ To cleanly stop all simulation processes:
 
 ## Documentation
 - [Week 1: Environment Setup & Offboard Flight](docs/01-setup.md)
+- [Week 2: World, Moving Target & Data Pipeline](docs/02-world-and-data.md)
+- [Coordinate Frames & Transforms Reference](docs/frames.md)
 - [Project Plan](portfolio_project_plan.md)
