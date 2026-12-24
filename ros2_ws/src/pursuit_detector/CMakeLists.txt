@@ -9,11 +9,13 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(vision_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(OpenCV REQUIRED)
+find_package(OpenVINO REQUIRED)
 
-# Executable: color_detector
+# Executable: color_detector (Week 3 baseline)
 add_executable(color_detector src/color_detector.cpp)
 ament_target_dependencies(color_detector
   rclcpp
@@ -23,8 +25,20 @@ ament_target_dependencies(color_detector
 )
 target_link_libraries(color_detector ${OpenCV_LIBRARIES})
 
+# Executable: yolo_detector (Week 4 OpenVINO FP32)
+add_executable(yolo_detector src/yolo_detector.cpp)
+ament_target_dependencies(yolo_detector
+  rclcpp
+  sensor_msgs
+  std_msgs
+  vision_msgs
+  cv_bridge
+)
+target_link_libraries(yolo_detector ${OpenCV_LIBRARIES} openvino::runtime)
+
 install(TARGETS
   color_detector
+  yolo_detector
   DESTINATION lib/${PROJECT_NAME}
 )
 

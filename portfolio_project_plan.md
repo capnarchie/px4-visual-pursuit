@@ -137,12 +137,12 @@ Each week has: **Steps**, **Done means** (the definition of done), **Pitfalls**,
 
 ### Week 3: End-to-end v0 (colour detector + visual servoing)
 **Steps**
-1. `pursuit_detector` v0: subscribe to the image, `cv_bridge` → `cv::Mat`, HSV threshold, largest contour, bounding box. Publish `vision_msgs/Detection2DArray`.
-2. `pursuit_guidance` v1: state machine `TAKEOFF → SEARCH → TRACK`.
+- [x] 1. `pursuit_detector` v0: subscribe to the image, `cv_bridge` → `cv::Mat`, HSV threshold, largest contour, bounding box. Publish `vision_msgs/Detection2DArray`.
+- [x] 2. `pursuit_guidance` v1: state machine `TAKEOFF → SEARCH → TRACK`.
    - **SEARCH:** slow yaw rotation at fixed altitude.
    - **TRACK (IBVS):** pixel error from image centre → PID → yaw rate and forward/lateral velocity. Hold altitude. Keep the target box at a target size, which acts as a stand-in for distance.
-3. Make the gains ROS parameters and tune live with `ros2 param set`.
-4. Screen-record the Gazebo GUI, or render camera frames with an overlay, to make **GIF v0**.
+- [x] 3. Make the gains ROS parameters and tune live with `ros2 param set`.
+- [x] 4. Screen-record the Gazebo GUI, or render camera frames with an overlay, to make **GIF v0**.
 
 **Done means:** 🎯 **the drone finds the red car and follows it around the figure-8**, even if badly. Put GIF v0 in the README. *This is the most important milestone: from here on you're improving something that works.*
 **Pitfalls:** use velocity setpoints (`TrajectorySetpoint.velocity`, with position set to NaN) and **clamp** them. Rate-limit yaw. If the target leaves the frame, go to SEARCH and don't freeze.
@@ -152,13 +152,13 @@ Each week has: **Steps**, **Done means** (the definition of done), **Pitfalls**,
 
 ### Week 4: Realistic Gazebo arena + C++ OpenVINO YOLO11n (FP32) detector
 **Steps**
-1. **Upgrade Gazebo world:** keep the flat asphalt/grid arena (fast on laptop CPU) and replace the red box with a **realistic Gazebo Fuel target car**, add **2–3 distractor cars**, and add **occlusion props** (pillars/buildings).
-2. Export off-the-shelf pretrained **`yolo11n.pt`** (COCO `car` class, static input shape e.g. `416x416` or `320x320`) to ONNX → OpenVINO IR (**FP32**). No autolabeling or fine-tuning.
-3. Verify `yolo11n` detects the Gazebo car reliably on a quick test bag before wiring into C++.
-4. `pursuit_detector` YOLO mode in C++: load the IR model **once** at startup, compile for CPU with a latency performance hint.
-5. Preprocessing in C++: letterbox resize, BGR→RGB, normalize, HWC→CHW (or OpenVINO `PrePostProcessor`).
-6. Postprocessing in C++: decode output tensor, confidence filter, **write NMS yourself** (interview favourite), undo letterbox scaling.
-7. **Latency instrumentation + zero-queue buffer:** stamp each stage (image stamp → preprocess → infer → postprocess → publish), log p50/p95, and use a **single-slot "latest frame" buffer** so old frames are dropped instead of queued.
+- [x] 1. **Upgrade Gazebo world:** keep the flat asphalt/grid arena (fast on laptop CPU) and replace the red box with a **realistic Gazebo Fuel target car**, add **2–3 distractor cars**, and add **occlusion props** (pillars/buildings).
+- [x] 2. Export off-the-shelf pretrained **`yolo11n.pt`** (COCO `car` class, static input shape `416x416`) to ONNX → OpenVINO IR (**FP32**). No autolabeling or fine-tuning.
+- [x] 3. Verify `yolo11n` detects the Gazebo car reliably on a quick test bag before wiring into C++. *(Verified on `bags/bag_fuel_cars`: 43.1 FPS, p50=21.0 ms, p95=34.0 ms, mean conf=0.56, max=0.85.)*
+- [x] 4. `pursuit_detector` YOLO mode in C++: load the IR model **once** at startup, compile for CPU with a latency performance hint.
+- [x] 5. Preprocessing in C++: letterbox resize, BGR→RGB, normalize, HWC→CHW (or OpenVINO `PrePostProcessor`).
+- [x] 6. Postprocessing in C++: decode output tensor, confidence filter, **write NMS yourself** (interview favourite), undo letterbox scaling.
+- [x] 7. **Latency instrumentation + zero-queue buffer:** stamp each stage (image stamp → preprocess → infer → postprocess → publish), log p50/p95, and use a **single-slot "latest frame" buffer** so old frames are dropped instead of queued.
 
 **Done means:** the C++ OpenVINO YOLO node replaces the colour detector, the closed-loop chase still works on the realistic car, and you have an FP32 latency breakdown (p50/p95 + FPS) in `docs/04-detector.md`.
 **Pitfalls:** don't allocate in the hot loop (reuse buffers). Run inference in a separate callback group or thread so the ROS executor isn't blocked. Keep input shape static (dynamic shapes are slower on CPU).

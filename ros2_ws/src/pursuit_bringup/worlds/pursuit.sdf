@@ -20,7 +20,7 @@
       <render_engine>ogre2</render_engine>
     </plugin>
 
-    <!-- GUI Configuration with Full View Controls and Pre-Pinned Camera -->
+    <!-- GUI Configuration -->
     <gui fullscreen="false">
       <plugin filename="MinimalScene" name="3D View">
         <gz-gui>
@@ -32,7 +32,7 @@
         <scene>scene</scene>
         <ambient_light>0.5 0.5 0.5</ambient_light>
         <background_color>0.8 0.8 0.8</background_color>
-        <camera_pose>-8 0 7 0 0.5 0</camera_pose>
+        <camera_pose>-8 0 8 0 0.55 0</camera_pose>
       </plugin>
       <plugin filename="GzSceneManager" name="Scene Manager">
         <gz-gui>
@@ -102,8 +102,8 @@
       <plugin name="Image Display" filename="ImageDisplay">
         <gz-gui>
           <property key="state" type="string">docked</property>
-          <property type="double" key="width">340</property>
-          <property type="double" key="height">260</property>
+          <property key="width" type="double">340</property>
+          <property key="height" type="double">260</property>
         </gz-gui>
         <topic>/camera</topic>
       </plugin>
@@ -124,13 +124,13 @@
     <light name="sun" type="directional">
       <pose>0 0 500 0 0 0</pose>
       <cast_shadows>true</cast_shadows>
-      <intensity>1</intensity>
+      <intensity>1.1</intensity>
       <direction>0.3 0.3 -1.0</direction>
-      <diffuse>0.9 0.9 0.9 1</diffuse>
+      <diffuse>0.95 0.95 0.95 1</diffuse>
       <specular>0.3 0.3 0.3 1</specular>
     </light>
 
-    <!-- Ground Plane with Checkerboard Grid -->
+    <!-- Flat Asphalt Arena -->
     <model name="ground_plane">
       <static>true</static>
       <link name="link">
@@ -150,8 +150,9 @@
             </plane>
           </geometry>
           <material>
-            <ambient>0.75 0.75 0.75 1</ambient>
-            <diffuse>0.75 0.75 0.75 1</diffuse>
+            <ambient>0.36 0.37 0.38 1</ambient>
+            <diffuse>0.42 0.43 0.44 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
           </material>
         </visual>
       </link>
@@ -177,18 +178,18 @@
       </link>
     </model>
 
-    <!-- Moving Red Target Vehicle -->
-    <!-- Spawned 6 meters ahead of the drone -->
-    <model name="red_target_car">
-      <pose>6.0 0 0.2 0 0 0</pose>
+    <!-- Moving Realistic Target Vehicle (OpenRobotics Hatchback Red) -->
+    <!-- Spawned 9 meters ahead of the drone on the ground -->
+    <model name="target_car">
+      <pose>9.0 0 0.02 0 0 0</pose>
       <static>false</static>
-      
+
       <!-- VelocityControl Plugin allows driving via cmd_vel twist -->
       <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
         <topic>/target/cmd_vel</topic>
       </plugin>
 
-      <!-- PosePublisher publishes true 3D pose for ground truth / autolabeling -->
+      <!-- PosePublisher publishes true 3D pose for ground truth / eval -->
       <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
         <publish_link_pose>false</publish_link_pose>
         <publish_nested_model_pose>true</publish_nested_model_pose>
@@ -198,19 +199,22 @@
 
       <link name="chassis">
         <inertial>
-          <mass>5.0</mass>
+          <pose>0 0 0.6 0 0 0</pose>
+          <mass>800.0</mass>
           <inertia>
-            <ixx>0.05</ixx>
+            <ixx>400.0</ixx>
             <ixy>0</ixy>
             <ixz>0</ixz>
-            <iyy>0.1</iyy>
+            <iyy>1200.0</iyy>
             <iyz>0</iyz>
-            <izz>0.1</izz>
+            <izz>1400.0</izz>
           </inertia>
         </inertial>
+        <!-- Simple low-friction box collision for smooth VelocityControl sliding -->
         <collision name="collision">
+          <pose>0 0 0.75 0 0 0</pose>
           <geometry>
-            <box><size>1.2 0.7 0.4</size></box>
+            <box><size>3.8 1.9 1.5</size></box>
           </geometry>
           <surface>
             <friction>
@@ -222,37 +226,80 @@
           </surface>
         </collision>
         <visual name="body_visual">
+          <pose>0 0 0 0 0 1.57079632679</pose>
           <geometry>
-            <box><size>1.2 0.7 0.4</size></box>
+            <mesh>
+              <scale>0.0254 0.0254 0.0254</scale>
+              <uri>model://hatchback_red/meshes/hatchback.obj</uri>
+            </mesh>
           </geometry>
-          <material>
-            <ambient>0.9 0.05 0.05 1</ambient>
-            <diffuse>0.95 0.05 0.05 1</diffuse>
-            <specular>0.4 0.1 0.1 1</specular>
-          </material>
         </visual>
-        
-        <!-- White Roof Indicator (helps visual orientation) -->
-        <visual name="roof_indicator">
-          <pose>0.1 0 0.21 0 0 0</pose>
-          <geometry>
-            <box><size>0.5 0.4 0.02</size></box>
-          </geometry>
+      </link>
+    </model>
+
+    <!-- Distractor Cars (static parked vehicles to test multi-object tracker ID stability) -->
+    <include>
+      <uri>model://hatchback_blue</uri>
+      <name>distractor_hatchback_blue</name>
+      <pose>13.0 6.5 0.02 0 0 0.4</pose>
+    </include>
+
+    <include>
+      <uri>model://suv</uri>
+      <name>distractor_suv</name>
+      <pose>18.0 -7.5 0.02 0 0 -0.5</pose>
+    </include>
+
+    <include>
+      <uri>model://pickup</uri>
+      <name>distractor_pickup</name>
+      <pose>22.0 2.0 0.02 0 0 1.57</pose>
+    </include>
+
+    <!-- Occlusion Props (concrete walls/structures & landmark pillars) -->
+    <model name="occlusion_wall_north">
+      <static>true</static>
+      <pose>11.5 11.0 2.0 0 0 0.15</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><box><size>6.0 1.2 4.0</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>6.0 1.2 4.0</size></box></geometry>
           <material>
-            <ambient>0.9 0.9 0.9 1</ambient>
-            <diffuse>0.9 0.9 0.9 1</diffuse>
+            <ambient>0.65 0.63 0.60 1</ambient>
+            <diffuse>0.72 0.70 0.66 1</diffuse>
           </material>
         </visual>
       </link>
     </model>
 
-    <!-- Context Landmarks -->
+    <model name="occlusion_wall_south">
+      <static>true</static>
+      <pose>17.0 -9.5 2.0 0 0 -0.2</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><box><size>6.0 1.2 4.0</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>6.0 1.2 4.0</size></box></geometry>
+          <material>
+            <ambient>0.58 0.60 0.62 1</ambient>
+            <diffuse>0.66 0.68 0.70 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
     <model name="pillar_blue">
       <static>true</static>
-      <pose>10.0 6.0 1.5 0 0 0</pose>
+      <pose>8.0 5.5 2.0 0 0 0</pose>
       <link name="link">
+        <collision name="collision">
+          <geometry><cylinder><radius>0.45</radius><length>4.0</length></cylinder></geometry>
+        </collision>
         <visual name="visual">
-          <geometry><cylinder><radius>0.4</radius><length>3.0</length></cylinder></geometry>
+          <geometry><cylinder><radius>0.45</radius><length>4.0</length></cylinder></geometry>
           <material>
             <ambient>0.1 0.3 0.8 1</ambient>
             <diffuse>0.1 0.4 0.9 1</diffuse>
@@ -263,10 +310,13 @@
 
     <model name="pillar_yellow">
       <static>true</static>
-      <pose>10.0 -6.0 1.5 0 0 0</pose>
+      <pose>8.0 -5.5 2.0 0 0 0</pose>
       <link name="link">
+        <collision name="collision">
+          <geometry><cylinder><radius>0.45</radius><length>4.0</length></cylinder></geometry>
+        </collision>
         <visual name="visual">
-          <geometry><cylinder><radius>0.4</radius><length>3.0</length></cylinder></geometry>
+          <geometry><cylinder><radius>0.45</radius><length>4.0</length></cylinder></geometry>
           <material>
             <ambient>0.8 0.8 0.1 1</ambient>
             <diffuse>0.9 0.9 0.1 1</diffuse>
@@ -275,7 +325,7 @@
       </link>
     </model>
 
-    <!-- Drone Quadrotor with Downward Camera -->
+    <!-- Drone Quadrotor with Forward-Tilted Camera -->
     <include>
       <uri>model://x500_mono_cam</uri>
       <name>x500_mono_cam_0</name>

@@ -16,6 +16,7 @@ def launch_setup(context, *args, **kwargs):
     rqt_val = LaunchConfiguration('rqt').perform(context)
     hover_val = LaunchConfiguration('hover').perform(context)
     guidance_val = LaunchConfiguration('guidance').perform(context)
+    detector_val = LaunchConfiguration('detector').perform(context).lower()
     alt_val = LaunchConfiguration('altitude').perform(context)
     yaw_val = LaunchConfiguration('yaw').perform(context)
 
@@ -84,11 +85,21 @@ def launch_setup(context, *args, **kwargs):
     use_guidance = guidance_val.lower() in ['1', 'true', 'yes']
 
     if use_guidance:
-        detector_node = Node(
-            package='pursuit_detector',
-            executable='color_detector',
-            output='screen'
-        )
+        if detector_val == 'color':
+            detector_node = Node(
+                package='pursuit_detector',
+                executable='color_detector',
+                output='screen'
+            )
+        else:
+            model_path = os.path.expanduser(
+                '~/Documents/antigravity/epic-salk/models/yolo11n_416_fp32.xml')
+            detector_node = Node(
+                package='pursuit_detector',
+                executable='yolo_detector',
+                parameters=[{'model_path': model_path}],
+                output='screen'
+            )
         guidance_node = Node(
             package='pursuit_guidance',
             executable='guidance_node',
@@ -154,6 +165,11 @@ def generate_launch_description():
         default_value='true',
         description='Launch visual detector and autonomous IBVS guidance'
     )
+    detector_arg = DeclareLaunchArgument(
+        'detector',
+        default_value='yolo',
+        description='Detector backend: yolo (OpenVINO FP32) or color (HSV baseline)'
+    )
     altitude_arg = DeclareLaunchArgument(
         'altitude',
         default_value='2.5',
@@ -172,6 +188,7 @@ def generate_launch_description():
         rqt_arg,
         hover_arg,
         guidance_arg,
+        detector_arg,
         altitude_arg,
         yaw_arg,
         OpaqueFunction(function=launch_setup)

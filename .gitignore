@@ -17,8 +17,10 @@ __pycache__/
 *.so
 .vscode/
 .idea/
+.venv-ml/
 
 # Models and large weights
+*.pt
 *.onnx
 *.bin
 *.xml
