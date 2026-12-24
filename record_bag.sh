@@ -27,6 +27,8 @@ exec ros2 bag record \
   --topics \
   /camera/image_raw \
   /camera/camera_info \
+  /detector/debug_image \
+  /detector/detections \
   /fmu/out/vehicle_odometry \
   /target/ground_truth/pose \
   /clock \

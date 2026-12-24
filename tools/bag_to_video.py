@@ -38,6 +38,10 @@ def convert_bag_to_video(bag_path, output_path=None, topic_name="/camera/image_r
     writer = None
     count = 0
 
+    is_gif = output_path.endswith('.gif')
+    temp_mp4 = output_path.replace('.gif', '_temp.mp4') if is_gif else None
+    actual_video_path = temp_mp4 if is_gif else output_path
+
     while reader.has_next():
         topic, data, stamp = reader.read_next()
         if topic == topic_name:
@@ -46,7 +50,7 @@ def convert_bag_to_video(bag_path, output_path=None, topic_name="/camera/image_r
             if writer is None:
                 h, w = img.shape[:2]
                 fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                writer = cv2.VideoWriter(output_path, fourcc, float(fps), (w, h))
+                writer = cv2.VideoWriter(actual_video_path, fourcc, float(fps), (w, h))
             writer.write(img)
             count += 1
             if count % 150 == 0:
@@ -54,7 +58,18 @@ def convert_bag_to_video(bag_path, output_path=None, topic_name="/camera/image_r
 
     if writer is not None:
         writer.release()
-        print(f"Done! Successfully wrote {count} frames to {output_path}")
+        if is_gif:
+            print(f"Converting MP4 to optimized GIF: {output_path}...")
+            cmd = f'ffmpeg -y -i "{temp_mp4}" -vf "fps=15,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer" "{output_path}" -loglevel error'
+            ret = os.system(cmd)
+            if os.path.exists(temp_mp4):
+                os.remove(temp_mp4)
+            if ret == 0:
+                print(f"Done! Successfully wrote {count} frames to GIF: {output_path}")
+            else:
+                print(f"Error during GIF conversion (exit code {ret})")
+        else:
+            print(f"Done! Successfully wrote {count} frames to {output_path}")
     else:
         print(f"Error: No images found on topic '{topic_name}' in {bag_path}")
 

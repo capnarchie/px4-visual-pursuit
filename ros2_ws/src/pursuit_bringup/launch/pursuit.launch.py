@@ -15,6 +15,7 @@ def launch_setup(context, *args, **kwargs):
     headless_val = LaunchConfiguration('headless').perform(context)
     rqt_val = LaunchConfiguration('rqt').perform(context)
     hover_val = LaunchConfiguration('hover').perform(context)
+    guidance_val = LaunchConfiguration('guidance').perform(context)
     alt_val = LaunchConfiguration('altitude').perform(context)
     yaw_val = LaunchConfiguration('yaw').perform(context)
 
@@ -79,8 +80,25 @@ def launch_setup(context, *args, **kwargs):
 
     actions = [agent_process, px4_process, bridge_node, driver_node]
 
-    # 5. Offboard hover node (optional, default true)
-    if hover_val.lower() in ['1', 'true', 'yes']:
+    # 5. Guidance vs Hover
+    use_guidance = guidance_val.lower() in ['1', 'true', 'yes']
+
+    if use_guidance:
+        detector_node = Node(
+            package='pursuit_detector',
+            executable='color_detector',
+            output='screen'
+        )
+        guidance_node = Node(
+            package='pursuit_guidance',
+            executable='guidance_node',
+            parameters=[{
+                'target_altitude': float(alt_val),
+            }],
+            output='screen'
+        )
+        actions.extend([detector_node, guidance_node])
+    elif hover_val.lower() in ['1', 'true', 'yes']:
         hover_node = Node(
             package='drone_control',
             executable='offboard_hover',
@@ -94,10 +112,11 @@ def launch_setup(context, *args, **kwargs):
 
     # 6. rqt_image_view viewer (optional)
     if rqt_val.lower() in ['1', 'true', 'yes']:
+        image_topic = '/detector/debug_image' if use_guidance else '/camera/image_raw'
         image_view_node = Node(
             package='rqt_image_view',
             executable='rqt_image_view',
-            arguments=['/camera/image_raw'],
+            arguments=[image_topic],
             output='screen'
         )
         actions.append(image_view_node)
@@ -107,12 +126,12 @@ def launch_setup(context, *args, **kwargs):
 def generate_launch_description():
     pattern_arg = DeclareLaunchArgument(
         'pattern',
-        default_value='circle',
-        description='Driving pattern for pursuit target (circle, figure8, random_walk)'
+        default_value='evasive',
+        description='Driving pattern for pursuit target (evasive, zigzag, circle, figure8)'
     )
     speed_arg = DeclareLaunchArgument(
         'speed',
-        default_value='1.0',
+        default_value='1.8',
         description='Speed of pursuit target (m/s)'
     )
     headless_arg = DeclareLaunchArgument(
@@ -129,6 +148,11 @@ def generate_launch_description():
         'hover',
         default_value='true',
         description='Automatically take off and hover the drone'
+    )
+    guidance_arg = DeclareLaunchArgument(
+        'guidance',
+        default_value='true',
+        description='Launch visual detector and autonomous IBVS guidance'
     )
     altitude_arg = DeclareLaunchArgument(
         'altitude',
@@ -147,6 +171,7 @@ def generate_launch_description():
         headless_arg,
         rqt_arg,
         hover_arg,
+        guidance_arg,
         altitude_arg,
         yaw_arg,
         OpaqueFunction(function=launch_setup)

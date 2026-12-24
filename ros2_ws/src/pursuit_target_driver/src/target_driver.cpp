@@ -19,9 +19,9 @@ public:
         // Declaring parameters allows users to change them live via CLI
         // (e.g. `ros2 param set /target_driver speed 2.0`)
         // -------------------------------------------------------------
-        this->declare_parameter<std::string>("pattern", "circle"); // "circle" or "figure8"
-        this->declare_parameter<double>("speed", 1.2);              // Forward speed (m/s)
-        this->declare_parameter<double>("turn_rate", 0.4);          // Turn rate (rad/s)
+        this->declare_parameter<std::string>("pattern", "circle"); // "circle", "figure8", "evasive", "zigzag"
+        this->declare_parameter<double>("speed", 1.8);              // Forward speed (m/s)
+        this->declare_parameter<double>("turn_rate", 0.6);          // Turn rate (rad/s)
 
         // -------------------------------------------------------------
         // STUDY STEP 2: The Publisher
@@ -89,6 +89,20 @@ private:
         {
             twist.linear.x = speed;
             twist.angular.z = turn_rate * std::sin(0.4 * t);
+        }
+        else if (pattern == "evasive")
+        {
+            // Dynamic pursuit: variable sprint speeds with compound, organic turns
+            double speed_mod = speed * (1.0 + 0.3 * std::sin(0.4 * t));
+            double turn_mod = turn_rate * (std::sin(0.35 * t) + 0.7 * std::cos(0.8 * t));
+            twist.linear.x = std::max(0.6, speed_mod);
+            twist.angular.z = turn_mod;
+        }
+        else if (pattern == "zigzag" || pattern == "slalom")
+        {
+            // Rapid S-curve weaving
+            twist.linear.x = speed;
+            twist.angular.z = turn_rate * 1.5 * std::sin(0.75 * t);
         }
 
 
