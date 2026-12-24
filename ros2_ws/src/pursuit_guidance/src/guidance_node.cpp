@@ -45,6 +45,8 @@ public:
         // ROS 2 Parameters: Live-tunable Flight & Guidance Gains
         // -------------------------------------------------------------
         this->declare_parameter<double>("target_altitude", 2.5);  // Hover height (meters)
+        this->declare_parameter<double>("takeoff_yaw", 1.5708);   // Takeoff heading (rad): 1.5708 = 90° East facing cars
+        this->declare_parameter<std::string>("target_topic", "/tracker/target");
         this->declare_parameter<double>("target_box_area", 4000.0);// Desired box area in pixels (~5m distance)
         this->declare_parameter<double>("kp_yaw", 1.2);           // Yaw rate proportional gain
         this->declare_parameter<double>("kp_vel", 1.5);           // Forward velocity proportional gain
@@ -64,8 +66,9 @@ public:
         // -------------------------------------------------------------
         // Subscribers: Vision Detections, Drone Odometry, Status
         // -------------------------------------------------------------
+        const std::string target_topic = this->get_parameter("target_topic").as_string();
         detections_sub_ = this->create_subscription<vision_msgs::msg::Detection2DArray>(
-            "/detector/detections", 10,
+            target_topic, 10,
             std::bind(&PursuitGuidance::detection_callback, this, std::placeholders::_1));
 
         vehicle_status_sub_ = this->create_subscription<VehicleStatus>(
@@ -253,7 +256,7 @@ private:
         if (current_state_ == FlightState::TAKEOFF) {
             sp.position = {0.0f, 0.0f, target_z};
             sp.velocity = {NAN, NAN, NAN};
-            sp.yaw = 0.0f;
+            sp.yaw = static_cast<float>(this->get_parameter("takeoff_yaw").as_double());
             sp.yawspeed = NAN;
         } else {
             sp.position = {NAN, NAN, target_z};

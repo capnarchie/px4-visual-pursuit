@@ -83,6 +83,7 @@ def launch_setup(context, *args, **kwargs):
 
     # 5. Guidance vs Hover
     use_guidance = guidance_val.lower() in ['1', 'true', 'yes']
+    use_yolo = use_guidance and detector_val != 'color'
 
     if use_guidance:
         if detector_val == 'color':
@@ -91,6 +92,17 @@ def launch_setup(context, *args, **kwargs):
                 executable='color_detector',
                 output='screen'
             )
+            guidance_node = Node(
+                package='pursuit_guidance',
+                executable='guidance_node',
+                parameters=[{
+                    'target_altitude': float(alt_val),
+                    'takeoff_yaw': float(yaw_val),
+                    'target_topic': '/detector/detections',
+                }],
+                output='screen'
+            )
+            actions.extend([detector_node, guidance_node])
         else:
             model_path = os.path.expanduser(
                 '~/Documents/antigravity/epic-salk/models/yolo11n_416_fp32.xml')
@@ -100,15 +112,22 @@ def launch_setup(context, *args, **kwargs):
                 parameters=[{'model_path': model_path}],
                 output='screen'
             )
-        guidance_node = Node(
-            package='pursuit_guidance',
-            executable='guidance_node',
-            parameters=[{
-                'target_altitude': float(alt_val),
-            }],
-            output='screen'
-        )
-        actions.extend([detector_node, guidance_node])
+            tracker_node = Node(
+                package='pursuit_tracker',
+                executable='tracker_node',
+                output='screen'
+            )
+            guidance_node = Node(
+                package='pursuit_guidance',
+                executable='guidance_node',
+                parameters=[{
+                    'target_altitude': float(alt_val),
+                    'takeoff_yaw': float(yaw_val),
+                    'target_topic': '/tracker/target',
+                }],
+                output='screen'
+            )
+            actions.extend([detector_node, tracker_node, guidance_node])
     elif hover_val.lower() in ['1', 'true', 'yes']:
         hover_node = Node(
             package='drone_control',
@@ -123,7 +142,12 @@ def launch_setup(context, *args, **kwargs):
 
     # 6. rqt_image_view viewer (optional)
     if rqt_val.lower() in ['1', 'true', 'yes']:
-        image_topic = '/detector/debug_image' if use_guidance else '/camera/image_raw'
+        if use_yolo:
+            image_topic = '/tracker/debug_image'
+        elif use_guidance:
+            image_topic = '/detector/debug_image'
+        else:
+            image_topic = '/camera/image_raw'
         image_view_node = Node(
             package='rqt_image_view',
             executable='rqt_image_view',

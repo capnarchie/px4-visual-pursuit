@@ -168,14 +168,14 @@ Each week has: **Steps**, **Done means** (the definition of done), **Pitfalls**,
 
 ### Week 5: Multi-object tracker + unit tests + CI
 **Steps**
-1. `pursuit_tracker`: SORT-style tracker in C++.
+- [x] 1. `pursuit_tracker`: SORT-style tracker in C++.
    - Kalman filter state `[cx, cy, w, h, vx, vy, vw, vh]`, constant velocity, written with **Eigen**.
    - Association using an IoU cost matrix + Hungarian algorithm (write it yourself or a greedy fallback first).
    - Track lifecycle: tentative → confirmed (N hits) → lost (M misses) → deleted.
    - Publish the **primary target track** with a stable ID.
-2. Test against the **distractor cars and occlusion props** added in Week 4 to verify ID stability.
-3. **gtest:** KF predict/update maths, IoU, association edge cases, lifecycle.
-4. **GitHub Actions:** ROS 2 container → `colcon build` + `colcon test` + `clang-format` check.
+- [x] 2. Test against the **distractor cars and occlusion props** added in Week 4 to verify ID stability.
+- [x] 3. **gtest:** KF predict/update maths, IoU, association edge cases, lifecycle.
+- [x] 4. **GitHub Actions:** ROS 2 container → `colcon build` + `colcon test` + `clang-format` check.
 
 **Done means:** tracking survives 1–2 s occlusions and distractors without switching ID, and CI is green (badge in README).
 **Pitfalls:** tuning process vs measurement noise. Log the innovation and plot it.

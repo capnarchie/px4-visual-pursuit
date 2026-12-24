@@ -99,14 +99,6 @@
         <iterations>1</iterations>
       </plugin>
       <plugin name="Entity tree" filename="EntityTree"/>
-      <plugin name="Image Display" filename="ImageDisplay">
-        <gz-gui>
-          <property key="state" type="string">docked</property>
-          <property key="width" type="double">340</property>
-          <property key="height" type="double">260</property>
-        </gz-gui>
-        <topic>/camera</topic>
-      </plugin>
     </gui>
 
     <gravity>0 0 -9.8</gravity>

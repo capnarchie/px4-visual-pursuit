@@ -1,5 +1,7 @@
 # PX4 Visual Pursuit: Vision-Based Target Tracking (Simulated Quadrotor)
 
+[![CI](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml/badge.svg)](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml)
+
 An autonomous simulated quadrotor that detects, tracks, and pursues ground targets using onboard monocular vision. Developed in C++ on ROS 2 with PX4 Autopilot SITL and Gazebo Harmonic.
 
 ---

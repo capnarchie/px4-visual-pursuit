@@ -69,12 +69,14 @@ public:
     : Node("yolo_detector"), running_(true), has_new_frame_(false)
     {
         this->declare_parameter<std::string>(
-            "model_path", "models/yolo11n_416_fp32.xml");
-        this->declare_parameter<double>("conf_threshold", 0.35);
+            "model_path", "/home/dev/Documents/antigravity/epic-salk/models/yolo11n_416_fp32.xml");
+        this->declare_parameter<double>("conf_threshold", 0.25);
         this->declare_parameter<double>("iou_threshold", 0.45);
         this->declare_parameter<bool>("publish_debug", true);
+        this->declare_parameter<int>("num_threads", 3);
 
         const std::string model_path = this->get_parameter("model_path").as_string();
+        const int num_threads = static_cast<int>(this->get_parameter("num_threads").as_int());
 
         // -------------------------------------------------------------
         // Load & compile OpenVINO model ONCE at startup
@@ -92,7 +94,9 @@ public:
         num_proposals_ = static_cast<int>(output_shape[2]);   // 3549 for 416x416
 
         compiled_model_ = core_.compile_model(
-            model, "CPU", ov::hint::performance_mode(ov::hint::PerformanceMode::LATENCY));
+            model, "CPU",
+            ov::hint::performance_mode(ov::hint::PerformanceMode::LATENCY),
+            ov::inference_num_threads(num_threads));
         infer_request_ = compiled_model_.create_infer_request();
 
         // Pre-allocate reusable buffers (avoid heap churn in the 30 Hz loop)
@@ -104,12 +108,12 @@ public:
         detections_pub_ = this->create_publisher<vision_msgs::msg::Detection2DArray>(
             "/detector/detections", 10);
         debug_image_pub_ = this->create_publisher<sensor_msgs::msg::Image>(
-            "/detector/debug_image", 10);
+            "/detector/debug_image", rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
         latency_pub_ = this->create_publisher<std_msgs::msg::Float32>(
             "/detector/latency_ms", 10);
 
         image_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
-            "/camera/image_raw", rclcpp::SensorDataQoS(),
+            "/camera/image_raw", rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
             std::bind(&YoloDetector::image_callback, this, std::placeholders::_1));
 
         // Start dedicated inference thread so ROS executor stays responsive
@@ -362,22 +366,31 @@ private:
         const int vehicle_ids[] = {2, 5, 7};  // COCO: car, bus, truck
 
         for (int p = 0; p < num_proposals_; ++p) {
-            // Find overall highest class score (matches ultralytics / verify_yolo_bag.py)
+            // Fast path: check only the 3 vehicle classes first (~95% of proposals skip here)
             int best_cls = -1;
             float best_score = 0.0f;
-            for (int c = 0; c < num_classes; ++c) {
-                const float score = raw_output[(4 + c) * num_proposals_ + p];
+            for (int vid : vehicle_ids) {
+                const float score = raw_output[(4 + vid) * num_proposals_ + p];
                 if (score > best_score) {
                     best_score = score;
-                    best_cls = c;
+                    best_cls = vid;
                 }
             }
             if (best_score < conf_thresh) {
                 continue;
             }
-            if (best_cls != vehicle_ids[0] &&
-                best_cls != vehicle_ids[1] &&
-                best_cls != vehicle_ids[2]) {
+            // Verify no non-vehicle class scored higher for this candidate
+            bool vehicle_is_best = true;
+            for (int c = 0; c < num_classes; ++c) {
+                if (c == vehicle_ids[0] || c == vehicle_ids[1] || c == vehicle_ids[2]) {
+                    continue;
+                }
+                if (raw_output[(4 + c) * num_proposals_ + p] > best_score) {
+                    vehicle_is_best = false;
+                    break;
+                }
+            }
+            if (!vehicle_is_best) {
                 continue;
             }
 
@@ -433,7 +446,7 @@ private:
         }
         detections_pub_->publish(det_array);
 
-        if (publish_debug) {
+        if (publish_debug && debug_image_pub_->get_subscription_count() > 0) {
             cv::Mat vis = bgr.clone();
             for (const auto &d : detections) {
                 const cv::Rect rect(
@@ -499,18 +512,22 @@ private:
             tot_hist_.pop_front();
         }
 
+        frames_since_log_++;
         const auto now = std::chrono::steady_clock::now();
-        if (ms_between(last_log_time_, now) >= 2000.0f && tot_hist_.size() >= 10) {
+        const float elapsed_ms = ms_between(last_log_time_, now);
+        if (elapsed_ms >= 2000.0f && tot_hist_.size() >= 10) {
+            const float real_fps = static_cast<float>(frames_since_log_) / (elapsed_ms / 1000.0f);
+            frames_since_log_ = 0;
             last_log_time_ = now;
             RCLCPP_INFO(
                 this->get_logger(),
                 "Latency (ms) | pre p50=%.1f | infer p50=%.1f p95=%.1f | "
-                "post p50=%.1f | total p50=%.1f p95=%.1f (%.1f FPS)",
+                "post p50=%.1f | total p50=%.1f p95=%.1f | real=%.1f FPS",
                 percentile(pre_hist_, 0.50f),
                 percentile(inf_hist_, 0.50f), percentile(inf_hist_, 0.95f),
                 percentile(post_hist_, 0.50f),
                 percentile(tot_hist_, 0.50f), percentile(tot_hist_, 0.95f),
-                1000.0f / std::max(0.1f, percentile(tot_hist_, 0.50f)));
+                real_fps);
         }
     }
 
@@ -548,6 +565,7 @@ private:
 
     // Latency history
     std::deque<float> pre_hist_, inf_hist_, post_hist_, tot_hist_;
+    size_t frames_since_log_ = 0;
     std::chrono::steady_clock::time_point last_log_time_{std::chrono::steady_clock::now()};
 
     // ROS 2 comms

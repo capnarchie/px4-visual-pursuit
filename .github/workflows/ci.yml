@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container:
+      image: ros:kilted-ros-base
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ros-kilted-vision-msgs \
+            ros-kilted-cv-bridge \
+            ros-kilted-ament-cmake-gtest \
+            libeigen3-dev \
+            libopencv-dev \
+            python3-colcon-common-extensions
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Build ROS 2 packages
+        shell: bash
+        working-directory: ros2_ws
+        run: |
+          source /opt/ros/kilted/setup.bash
+          colcon build --packages-select pursuit_tracker pursuit_target_driver pursuit_bringup
+
+      - name: Run unit tests
+        shell: bash
+        working-directory: ros2_ws
+        run: |
+          source /opt/ros/kilted/setup.bash
+          colcon test --packages-select pursuit_tracker --event-handlers console_direct+
+          colcon test-result --verbose
