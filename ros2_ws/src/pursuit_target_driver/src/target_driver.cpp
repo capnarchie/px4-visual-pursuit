@@ -22,6 +22,7 @@ public:
         this->declare_parameter<std::string>("pattern", "circle"); // "circle", "figure8", "evasive", "zigzag"
         this->declare_parameter<double>("speed", 1.8);              // Forward speed (m/s)
         this->declare_parameter<double>("turn_rate", 0.6);          // Turn rate (rad/s)
+        this->declare_parameter<double>("start_delay_s", 17.0);     // Hold car at spawn until PX4/Gazebo boot & drone takes off
 
         // -------------------------------------------------------------
         // STUDY STEP 2: The Publisher
@@ -57,8 +58,14 @@ private:
 
         // Calculate elapsed time 't' in seconds since node started
         double t = (this->get_clock()->now() - start_time_).seconds();
+        double start_delay_s = this->get_parameter("start_delay_s").as_double();
 
         geometry_msgs::msg::Twist twist{};
+        if (t < start_delay_s) {
+            cmd_vel_pub_->publish(twist);
+            return;
+        }
+        double t_drive = t - start_delay_s;
 
         // ============================================================
         // YOUR STUDY & CODING EXERCISE:
@@ -87,14 +94,18 @@ private:
         }
         else if (pattern == "figure8")
         {
+            // True closed two-lobe figure-8: exact 360° left loop, then exact 360° right loop
+            const double omega = std::max(0.1, std::abs(turn_rate));
+            const double lobe_period = (2.0 * M_PI) / omega;
+            const double phase = std::fmod(t_drive, 2.0 * lobe_period);
             twist.linear.x = speed;
-            twist.angular.z = turn_rate * std::sin(0.4 * t);
+            twist.angular.z = (phase < lobe_period) ? omega : -omega;
         }
         else if (pattern == "evasive")
         {
             // Dynamic pursuit: variable sprint speeds with compound, organic turns
-            double speed_mod = speed * (1.0 + 0.3 * std::sin(0.4 * t));
-            double turn_mod = turn_rate * (std::sin(0.35 * t) + 0.7 * std::cos(0.8 * t));
+            double speed_mod = speed * (1.0 + 0.3 * std::sin(0.4 * t_drive));
+            double turn_mod = turn_rate * (std::sin(0.35 * t_drive) + 0.7 * std::cos(0.8 * t_drive));
             twist.linear.x = std::max(0.6, speed_mod);
             twist.angular.z = turn_mod;
         }
@@ -102,7 +113,7 @@ private:
         {
             // Rapid S-curve weaving
             twist.linear.x = speed;
-            twist.angular.z = turn_rate * 1.5 * std::sin(0.75 * t);
+            twist.angular.z = turn_rate * 1.5 * std::sin(0.75 * t_drive);
         }
 
 

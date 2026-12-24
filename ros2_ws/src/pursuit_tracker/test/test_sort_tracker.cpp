@@ -171,3 +171,26 @@ TEST(SortTrackerTest, CenterDistanceFallbackRetainsIdWhenIoUZero)
     iou_only_tracker.step({shifted}, dt, iou_only_cfg);
     EXPECT_EQ(iou_only_tracker.tracks().size(), 2u);
 }
+
+TEST(SortTrackerTest, IgnoresNonTargetClassDistractors)
+{
+    TrackerConfig cfg;
+    cfg.min_hits = 2;
+    cfg.target_class = "car";
+
+    SortTracker tracker;
+    const DetBox truck{320.0f, 200.0f, 90.0f, 60.0f, 0.95f, "truck"};
+    const DetBox car{180.0f, 260.0f, 70.0f, 50.0f, 0.85f, "car"};
+
+    // Even when a truck is confirmed alone, tracker refuses to lock onto it
+    tracker.step({truck}, 0.05f, cfg);
+    EXPECT_EQ(tracker.step({truck}, 0.05f, cfg), nullptr);
+    EXPECT_EQ(tracker.step({truck}, 0.05f, cfg), nullptr);
+    EXPECT_EQ(tracker.tracks().size(), 1u);
+
+    // Once a car appears and confirms, lock snaps straight onto the car
+    tracker.step({truck, car}, 0.05f, cfg);
+    const auto *locked = tracker.step({truck, car}, 0.05f, cfg);
+    ASSERT_NE(locked, nullptr);
+    EXPECT_EQ(locked->class_id, "car");
+}

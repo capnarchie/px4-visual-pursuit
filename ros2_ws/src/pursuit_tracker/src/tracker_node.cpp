@@ -41,6 +41,7 @@ public:
         this->declare_parameter<double>("process_noise", 1.0);
         this->declare_parameter<double>("measurement_noise", 10.0);
         this->declare_parameter<double>("min_motion_px_s", 15.0);
+        this->declare_parameter<std::string>("target_class", "car");
 
         target_pub_ = this->create_publisher<vision_msgs::msg::Detection2DArray>(
             "/tracker/target", 10);
@@ -79,6 +80,7 @@ private:
             this->get_parameter("measurement_noise").as_double());
         cfg.min_motion_px_s = static_cast<float>(
             this->get_parameter("min_motion_px_s").as_double());
+        cfg.target_class = this->get_parameter("target_class").as_string();
 
         // Compute dt from message timestamps (fallback to ~30 Hz)
         const rclcpp::Time stamp(msg->header.stamp);

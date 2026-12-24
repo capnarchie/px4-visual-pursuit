@@ -44,6 +44,8 @@ struct TrackerConfig {
     float process_noise = 1.0f;
     float measurement_noise = 10.0f;
     float min_motion_px_s = 15.0f;
+    float min_lock_area = 1500.0f;
+    std::string target_class = "car";  // empty string matches any class
 };
 
 inline float compute_iou(const Box2f &a, const Box2f &b)
@@ -74,6 +76,8 @@ public:
     int time_since_update = 0;
     bool confirmed = false;
     float last_score = 0.0f;
+    float init_x = 0.0f;
+    float init_y = 0.0f;
     std::string class_id;
 
     StateVec x;
@@ -81,7 +85,7 @@ public:
     ObsMat H;
 
     KalmanBoxTracker(int track_id, const DetBox &det)
-    : id(track_id), last_score(det.score), class_id(det.class_id)
+    : id(track_id), last_score(det.score), init_x(det.cx), init_y(det.cy), class_id(det.class_id)
     {
         x.setZero();
         x(0) = det.cx;
@@ -161,6 +165,11 @@ public:
     {
         return std::hypot(x(4), x(5));
     }
+
+    float displacement_px() const
+    {
+        return std::hypot(x(0) - init_x, x(1) - init_y);
+    }
 };
 
 class SortTracker
@@ -225,34 +234,91 @@ public:
                            }),
             tracks_.end());
 
-        // 5. Primary target lock: keep locked ID if alive; else prefer fastest moving confirmed track
+        // 5. Primary target lock: only lock onto target_class; favor closer/moving tracks
+        auto matches_target_class = [&cfg](const KalmanBoxTracker &trk) {
+            return cfg.target_class.empty() || trk.class_id == cfg.target_class;
+        };
+
         const KalmanBoxTracker *locked = find_track(locked_id_);
-        if (locked == nullptr) {
+        if (locked != nullptr && !matches_target_class(*locked)) {
             locked_id_ = -1;
-            float best_speed = -1.0f;
-            for (const auto &trk : tracks_) {
-                if (!trk.confirmed) {
-                    continue;
+            locked = nullptr;
+        }
+        if (locked != nullptr) {
+            const float locked_area = locked->x(2) * locked->x(3);
+            const bool locked_weak =
+                (locked->speed_px_s() < cfg.min_motion_px_s * 0.5f) ||
+                (locked_area < cfg.min_lock_area);
+            if (locked_weak) {
+                float best_handoff = -1.0f;
+                int handoff_id = -1;
+                for (const auto &trk : tracks_) {
+                    if (!trk.confirmed || trk.id == locked->id || !matches_target_class(trk)) {
+                        continue;
+                    }
+                    const float spd = trk.speed_px_s();
+                    const float area = trk.x(2) * trk.x(3);
+                    const bool moving_handoff =
+                        (spd >= cfg.min_motion_px_s * 1.5f) &&
+                        (trk.hits >= cfg.min_hits + 2) &&
+                        (area >= cfg.min_lock_area || locked_area < cfg.min_lock_area);
+                    const bool larger_handoff =
+                        (area >= cfg.min_lock_area) && (area > 2.5f * locked_area);
+                    if (moving_handoff || larger_handoff) {
+                        const float score = spd * std::sqrt(area) + (larger_handoff ? 0.1f * area : 0.0f);
+                        if (score > best_handoff) {
+                            best_handoff = score;
+                            handoff_id = trk.id;
+                        }
+                    }
                 }
-                const float spd = trk.speed_px_s();
-                if (spd >= cfg.min_motion_px_s && spd > best_speed) {
-                    best_speed = spd;
-                    locked_id_ = trk.id;
+                if (handoff_id >= 0) {
+                    locked_id_ = handoff_id;
+                    locked = find_track(locked_id_);
                 }
             }
-            // Fallback: largest confirmed track
-            if (locked_id_ < 0) {
-                float best_area = -1.0f;
+        }
+        if (locked == nullptr) {
+            locked_id_ = -1;
+            auto pick_best = [&](bool require_min_area) {
+                float best_metric = -1.0f;
                 for (const auto &trk : tracks_) {
-                    if (!trk.confirmed) {
+                    if (!trk.confirmed || !matches_target_class(trk)) {
                         continue;
                     }
                     const float area = trk.x(2) * trk.x(3);
-                    if (area > best_area) {
-                        best_area = area;
-                        locked_id_ = trk.id;
+                    if (require_min_area && area < cfg.min_lock_area) {
+                        continue;
+                    }
+                    const float spd = trk.speed_px_s();
+                    if (spd >= cfg.min_motion_px_s) {
+                        const float metric = spd * std::sqrt(area);
+                        if (metric > best_metric) {
+                            best_metric = metric;
+                            locked_id_ = trk.id;
+                        }
                     }
                 }
+                if (locked_id_ < 0) {
+                    float best_area = -1.0f;
+                    for (const auto &trk : tracks_) {
+                        if (!trk.confirmed || !matches_target_class(trk)) {
+                            continue;
+                        }
+                        const float area = trk.x(2) * trk.x(3);
+                        if (require_min_area && area < cfg.min_lock_area) {
+                            continue;
+                        }
+                        if (area > best_area) {
+                            best_area = area;
+                            locked_id_ = trk.id;
+                        }
+                    }
+                }
+            };
+            pick_best(true);
+            if (locked_id_ < 0) {
+                pick_best(false);
             }
             locked = find_track(locked_id_);
         }

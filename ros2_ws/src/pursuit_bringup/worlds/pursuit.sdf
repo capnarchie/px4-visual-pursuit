@@ -171,9 +171,9 @@
     </model>
 
     <!-- Moving Realistic Target Vehicle (OpenRobotics Hatchback Red) -->
-    <!-- Spawned 9 meters ahead of the drone on the ground -->
+    <!-- Spawned 8 meters ahead of the drone in a 3/4 view for crisp YOLO11n lock -->
     <model name="target_car">
-      <pose>9.0 0 0.02 0 0 0</pose>
+      <pose>7.5 0.0 0.02 0 0 0.35</pose>
       <static>false</static>
 
       <!-- VelocityControl Plugin allows driving via cmd_vel twist -->
@@ -229,29 +229,29 @@
       </link>
     </model>
 
-    <!-- Distractor Cars (static parked vehicles to test multi-object tracker ID stability) -->
+    <!-- Distractor Cars (outside central figure-8 corridor so target never wedges) -->
     <include>
       <uri>model://hatchback_blue</uri>
       <name>distractor_hatchback_blue</name>
-      <pose>13.0 6.5 0.02 0 0 0.4</pose>
+      <pose>24.0 14.0 0.02 0 0 0.4</pose>
     </include>
 
     <include>
       <uri>model://suv</uri>
       <name>distractor_suv</name>
-      <pose>18.0 -7.5 0.02 0 0 -0.5</pose>
+      <pose>24.0 -14.0 0.02 0 0 -0.5</pose>
     </include>
 
     <include>
       <uri>model://pickup</uri>
       <name>distractor_pickup</name>
-      <pose>22.0 2.0 0.02 0 0 1.57</pose>
+      <pose>26.0 10.0 0.02 0 0 1.57</pose>
     </include>
 
     <!-- Occlusion Props (concrete walls/structures & landmark pillars) -->
     <model name="occlusion_wall_north">
       <static>true</static>
-      <pose>11.5 11.0 2.0 0 0 0.15</pose>
+      <pose>18.0 18.0 2.0 0 0 0.15</pose>
       <link name="link">
         <collision name="collision">
           <geometry><box><size>6.0 1.2 4.0</size></box></geometry>
@@ -268,7 +268,7 @@
 
     <model name="occlusion_wall_south">
       <static>true</static>
-      <pose>17.0 -9.5 2.0 0 0 -0.2</pose>
+      <pose>18.0 -18.0 2.0 0 0 -0.2</pose>
       <link name="link">
         <collision name="collision">
           <geometry><box><size>6.0 1.2 4.0</size></box></geometry>
@@ -285,7 +285,7 @@
 
     <model name="pillar_blue">
       <static>true</static>
-      <pose>8.0 5.5 2.0 0 0 0</pose>
+      <pose>6.0 15.0 2.0 0 0 0</pose>
       <link name="link">
         <collision name="collision">
           <geometry><cylinder><radius>0.45</radius><length>4.0</length></cylinder></geometry>
@@ -302,7 +302,7 @@
 
     <model name="pillar_yellow">
       <static>true</static>
-      <pose>8.0 -5.5 2.0 0 0 0</pose>
+      <pose>6.0 -15.0 2.0 0 0 0</pose>
       <link name="link">
         <collision name="collision">
           <geometry><cylinder><radius>0.45</radius><length>4.0</length></cylinder></geometry>

@@ -185,12 +185,12 @@ Each week has: **Steps**, **Done means** (the definition of done), **Pitfalls**,
 
 ### Week 6: 3D localization EKF + TF2 / RViz2 visualization
 **Steps**
-1. Geometry: pixel → normalized camera ray (intrinsics) → rotate with camera mount and drone attitude → **world-frame bearing ray**.
-2. **v1 ground-plane intersection:** target is on the ground (`z = 0`), so intersect the ray with the plane for an immediate 3D position.
-3. **v2 EKF:** state `[x, y, vx, vy]` (ground target). Measurement is the ground-plane point or, better, the **bearing angles** themselves (nonlinear EKF update with a Jacobian). Predicts through detection dropouts.
-4. **TF2 + RViz2 polish:** publish clean TF2 frames (`world → base_link → camera_link → camera_optical_frame`) and RViz2 markers (bearing ray, EKF position + covariance ellipse, predicted path).
-5. Evaluate against Gazebo ground truth: position RMSE vs range and velocity error.
-6. gtest the projection maths with synthetic cases (known pose → known pixel → recovered point).
+- [x] 1. Geometry: pixel → normalized camera ray (intrinsics) → rotate with camera mount and drone attitude → **world-frame bearing ray**.
+- [x] 2. **v1 ground-plane intersection:** target is on the ground (`z = 0`), so intersect the ray with the plane for an immediate 3D position.
+- [x] 3. **v2 EKF:** state `[x, y, vx, vy]` (ground target). Measurement is the ground-plane point or, better, the **bearing angles** themselves (nonlinear EKF update with a Jacobian). Predicts through detection dropouts.
+- [x] 4. **TF2 + RViz2 polish:** publish clean TF2 frames (`world → base_link → camera_link → camera_optical_frame`) and RViz2 markers (bearing ray, EKF position + covariance ellipse, predicted path).
+- [x] 5. Evaluate against Gazebo ground truth: position RMSE vs range and velocity error.
+- [x] 6. gtest the projection maths with synthetic cases (known pose → known pixel → recovered point).
 
 **Done means:** the RMSE vs range plot is in `docs/06-localization.md`, RViz2 shows the live 3D track & uncertainty, and the EKF keeps estimating through 1 s detection gaps.
 **Pitfalls:** frames again. Watch the attitude quaternion order (PX4 is `w,x,y,z`; Eigen's constructor is `w,x,y,z` but storage is `x,y,z,w`). Time-align the drone pose to the **image timestamp**, not "now".
