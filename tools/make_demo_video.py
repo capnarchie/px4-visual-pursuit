@@ -87,7 +87,7 @@ def draw_radar_panel(
 
     # Range rings around drone (8.5m standoff dashed-feel ring + 16m ring)
     d_px, d_py = world_to_radar(cx, cy, cx, cy)
-    cv2.circle(canvas, (d_px, d_py), int(round(8.5 * SCALE_PX_M)), (55, 70, 75), 1, cv2.LINE_AA)
+    cv2.circle(canvas, (d_px, d_py), int(round(9.5 * SCALE_PX_M)), (55, 70, 75), 1, cv2.LINE_AA)
     cv2.circle(canvas, (d_px, d_py), int(round(16.0 * SCALE_PX_M)), (42, 48, 54), 1, cv2.LINE_AA)
 
     def draw_trail(trail: deque, color: tuple[int, int, int], thickness: int = 2) -> None:
@@ -169,7 +169,7 @@ def draw_radar_panel(
     cv2.rectangle(canvas, (274, PANEL_H - 20), (284, PANEL_H - 10), (60, 235, 80), -1)
     cv2.putText(canvas, "GT CAR", (292, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (80, 235, 95), 1, cv2.LINE_AA)
 
-    cv2.putText(canvas, "4m grid | 8.5m standoff ring", (PANEL_W - 235, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (140, 150, 160), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "4m grid | 9.5m standoff ring", (PANEL_W - 235, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (140, 150, 160), 1, cv2.LINE_AA)
 
     return canvas
 

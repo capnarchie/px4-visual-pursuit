@@ -45,6 +45,8 @@ struct TrackerConfig {
     float measurement_noise = 10.0f;
     float min_motion_px_s = 15.0f;
     float min_lock_area = 1500.0f;
+    bool require_motion_to_lock = false;
+    float static_lock_min_area = 3500.0f;
     std::string target_class = "car";  // empty string matches any class
 };
 
@@ -307,6 +309,9 @@ public:
                         }
                         const float area = trk.x(2) * trk.x(3);
                         if (require_min_area && area < cfg.min_lock_area) {
+                            continue;
+                        }
+                        if (cfg.require_motion_to_lock && area < cfg.static_lock_min_area) {
                             continue;
                         }
                         if (area > best_area) {

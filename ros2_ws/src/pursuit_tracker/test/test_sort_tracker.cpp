@@ -196,3 +196,30 @@ TEST(SortTrackerTest, IgnoresNonTargetClassDistractors)
     ASSERT_NE(locked, nullptr);
     EXPECT_EQ(locked->class_id, "car");
 }
+
+TEST(SortTrackerTest, RequireMotionToLockRejectsDistantParkedDistractor)
+{
+    TrackerConfig cfg;
+    cfg.min_hits = 2;
+    cfg.min_motion_px_s = 15.0f;
+    cfg.min_lock_area = 2200.0f;
+    cfg.require_motion_to_lock = true;
+    cfg.static_lock_min_area = 3500.0f;
+    cfg.target_class = "car";
+
+    SortTracker tracker;
+    const DetBox parked{200.0f, 200.0f, 60.0f, 40.0f, 0.9f, "car"};  // 2400 px^2 (< 3500)
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(tracker.step({parked}, 0.05f, cfg), nullptr);
+    }
+
+    // Moving target of the same 2400 px^2 area locks cleanly
+    const int moving_frames = 10;
+    const pursuit_tracker::KalmanBoxTracker *locked = nullptr;
+    for (int i = 0; i < moving_frames; ++i) {
+        const DetBox moving{350.0f + i * 4.0f, 220.0f, 60.0f, 40.0f, 0.9f, "car"};
+        locked = tracker.step({parked, moving}, 0.05f, cfg);
+    }
+    ASSERT_NE(locked, nullptr);
+    EXPECT_GT(locked->speed_px_s(), cfg.min_motion_px_s);
+}

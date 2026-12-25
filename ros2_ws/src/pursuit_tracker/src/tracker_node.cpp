@@ -37,10 +37,13 @@ public:
         this->declare_parameter<double>("iou_threshold", 0.30);
         this->declare_parameter<double>("max_center_dist_ratio", 1.5);
         this->declare_parameter<int>("min_hits", 3);
-        this->declare_parameter<int>("max_age", 20);
+        this->declare_parameter<int>("max_age", 35);
         this->declare_parameter<double>("process_noise", 1.0);
         this->declare_parameter<double>("measurement_noise", 10.0);
         this->declare_parameter<double>("min_motion_px_s", 15.0);
+        this->declare_parameter<double>("min_lock_area", 2200.0);
+        this->declare_parameter<bool>("require_motion_to_lock", true);
+        this->declare_parameter<double>("static_lock_min_area", 3500.0);
         this->declare_parameter<std::string>("target_class", "car");
 
         target_pub_ = this->create_publisher<vision_msgs::msg::Detection2DArray>(
@@ -80,6 +83,11 @@ private:
             this->get_parameter("measurement_noise").as_double());
         cfg.min_motion_px_s = static_cast<float>(
             this->get_parameter("min_motion_px_s").as_double());
+        cfg.min_lock_area = static_cast<float>(
+            this->get_parameter("min_lock_area").as_double());
+        cfg.require_motion_to_lock = this->get_parameter("require_motion_to_lock").as_bool();
+        cfg.static_lock_min_area = static_cast<float>(
+            this->get_parameter("static_lock_min_area").as_double());
         cfg.target_class = this->get_parameter("target_class").as_string();
 
         // Compute dt from message timestamps (fallback to ~30 Hz)

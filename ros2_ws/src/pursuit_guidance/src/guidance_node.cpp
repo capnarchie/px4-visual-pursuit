@@ -67,6 +67,7 @@ public:
         target_box_area_(0.0f),
         target_box_h_(0.0f),
         consecutive_hits_(0),
+        last_target_side_(1.0f),
         has_ekf_(false),
         target_enu_x_(0.0),
         target_enu_y_(0.0),
@@ -93,20 +94,20 @@ public:
         this->declare_parameter<std::string>("target_topic", "/tracker/target");
         this->declare_parameter<std::string>("guidance_mode", "pn"); // "pn" (default) or "ibvs"
         this->declare_parameter<double>("nav_gain", 2.0);          // Proportional Navigation gain N
-        this->declare_parameter<double>("standoff_dist", 8.5);     // Desired horizontal standoff range (m)
+        this->declare_parameter<double>("standoff_dist", 9.5);     // Desired horizontal standoff range (m)
         this->declare_parameter<double>("max_ekf_std", 4.0);       // Max EKF pos std (m) allowed for PN
-        this->declare_parameter<double>("lost_timeout_s", 2.5);    // Coast duration before LOST -> SEARCH
+        this->declare_parameter<double>("lost_timeout_s", 1.5);    // Coast duration before LOST -> SEARCH
         this->declare_parameter<int>("acquire_hits", 3);           // Consecutive detections for ACQUIRE -> TRACK
         this->declare_parameter<double>("kp_range", 0.85);         // PN closing velocity gain (m/s per m)
         this->declare_parameter<double>("standoff_deadband", 1.5); // Range deadband around standoff_dist (m)
         this->declare_parameter<double>("target_box_area", 2200.0);// Desired box area in pixels (~8.5m distance at 4m alt)
-        this->declare_parameter<double>("kp_yaw", 1.2);            // Yaw rate proportional gain
+        this->declare_parameter<double>("kp_yaw", 2.2);            // Yaw rate proportional gain (tracks tight U-turns)
         this->declare_parameter<double>("kp_vel", 1.5);            // Forward velocity proportional gain
         this->declare_parameter<double>("max_forward_vel", 3.2);   // Max horizontal speed (m/s)
         this->declare_parameter<double>("max_accel", 1.8);         // Smooth forward/cruise slew-rate limit (m/s^2)
         this->declare_parameter<double>("reverse_accel", 3.0);     // Snappier braking/reverse slew-rate limit (m/s^2)
         this->declare_parameter<double>("max_lat_vel", 0.65);      // Max PN lateral lead velocity (m/s)
-        this->declare_parameter<double>("search_yaw_rate", 0.35);  // Search rotation speed (rad/s)
+        this->declare_parameter<double>("search_yaw_rate", 0.65);  // Search rotation speed (rad/s)
         this->declare_parameter<double>("artificial_delay_ms", 0.0); // Injected perception latency (ms)
 
         // -------------------------------------------------------------
@@ -176,6 +177,7 @@ private:
             const auto &det = msg->detections[0];
             target_cx_ = static_cast<float>(det.bbox.center.position.x);
             target_cy_ = static_cast<float>(det.bbox.center.position.y);
+            last_target_side_ = (target_cx_ < 320.0f) ? -1.0f : 1.0f;
             target_box_h_ = static_cast<float>(det.bbox.size_y);
             target_box_area_ = static_cast<float>(det.bbox.size_x * det.bbox.size_y);
             last_detection_time_ = stamp;
@@ -311,7 +313,7 @@ private:
 
         auto compute_ibvs = [&]() {
             const float error_x = (target_cx_ - 320.0f) / 320.0f;
-            yaw_rate = std::clamp(static_cast<float>(kp_yaw * error_x), -2.0f, 2.0f);
+            yaw_rate = std::clamp(static_cast<float>(kp_yaw * error_x), -2.2f, 2.2f);
             const float error_area = static_cast<float>((desired_box_area - target_box_area_) / desired_box_area);
             float body_vx = static_cast<float>(kp_vel * error_area);
             if (target_bottom_y > 380.0f) {
@@ -356,7 +358,9 @@ private:
             // Deadband around standoff_dist so minor noise holds steady instead of hunting
             const double range_err = filt_range_ - standoff_dist;
             double v_close = 0.0;
-            if (range_err > standoff_deadband) {
+            if (filt_range_ > 18.0) {
+                v_close = 0.0;
+            } else if (range_err > standoff_deadband) {
                 v_close = kp_range * (range_err - standoff_deadband);
             } else if (range_err < -standoff_deadband) {
                 v_close = kp_range * (range_err + standoff_deadband);
@@ -396,7 +400,7 @@ private:
 
             // Keep yaw anchored to live pixel error + gentle PN yaw-rate lead (ENU +lambda_dot = CCW, NED +yawspeed = CW)
             const float error_x = (target_cx_ - 320.0f) / 320.0f;
-            yaw_rate = std::clamp(static_cast<float>(kp_yaw * error_x - 0.35 * lambda_dot), -1.8f, 1.8f);
+            yaw_rate = std::clamp(static_cast<float>(kp_yaw * error_x - 0.35 * lambda_dot), -2.2f, 2.2f);
         };
 
         // 6-State FSM
@@ -418,7 +422,7 @@ private:
             if (target_detected_) {
                 transition_to(FlightState::ACQUIRE, "detection received");
             } else {
-                yaw_rate = static_cast<float>(search_yaw);
+                yaw_rate = last_target_side_ * static_cast<float>(search_yaw);
             }
             break;
 
@@ -465,20 +469,11 @@ private:
                 transition_to(FlightState::TRACK, "target re-acquired");
             } else if ((now - lost_enter_time_).seconds() >= lost_timeout_s) {
                 transition_to(FlightState::SEARCH, "coast timeout expired");
-            } else if (has_ekf_ && has_odom_) {
-                const double rx = target_enu_x_ - drone_enu_x_;
-                const double ry = target_enu_y_ - drone_enu_y_;
-                const double R = std::hypot(rx, ry);
-                const double coast_speed = std::min(1.0, max_fwd_vel);
-                if (R > 1.0) {
-                    vel_east = static_cast<float>(coast_speed * (rx / R));
-                    vel_north = static_cast<float>(coast_speed * (ry / R));
-                }
-                const double los_yaw = std::atan2(rx, ry);
-                const double yaw_err = std::remainder(los_yaw - current_yaw_, 2.0 * M_PI);
-                yaw_rate = std::clamp(static_cast<float>(kp_yaw * yaw_err), -1.0f, 1.0f);
             } else {
-                yaw_rate = static_cast<float>(0.5 * search_yaw);
+                // Hover in place instead of drifting blindly toward stale coasted EKF points / distractors
+                vel_north = 0.0f;
+                vel_east = 0.0f;
+                yaw_rate = last_target_side_ * static_cast<float>(search_yaw);
             }
             break;
         }
@@ -588,6 +583,7 @@ private:
     float target_box_area_;
     float target_box_h_;
     int consecutive_hits_;
+    float last_target_side_;
 
     // Target EKF state (ENU)
     bool has_ekf_;
