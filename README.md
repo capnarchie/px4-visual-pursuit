@@ -10,7 +10,7 @@ Camera-only detect–track–localize–pursue pipeline for a simulated quadroto
 
 ![v1.0 Autonomous Visual Pursuit Split-Screen Demo](docs/media/v1_demo.gif)
 
-**[▶ Watch full 61 s HD split-screen video (`v1_demo.mp4`, 4.2 MB)](docs/media/v1_demo.mp4)**
+**[▶ Watch full 61 s HD split-screen video (`v1_demo.mp4`, 5.2 MB)](docs/media/v1_demo.mp4)**
 
 *Left: live onboard camera with OpenVINO YOLO11n FP32 detections, 8-state Eigen SORT track lock, FSM state, altitude, and latency HUD. Right: auto-following top-down ENU EKF radar showing bearing ray, 95% covariance ellipse, ground-truth car, and rolling path trails.*
 
@@ -55,8 +55,8 @@ Camera-only detect–track–localize–pursue pipeline for a simulated quadroto
 
 | Stage | Metric | Result |
 |---|---|---|
-| Detection (`yolo11n` FP32 `416×416`) | Inference latency (p50 / p95) | **21.0 ms / 34.0 ms** (43.1 FPS on bag) |
-| Tracking (`pursuit_tracker` SORT) | Unit tests (`colcon test`) | **7 / 7 passing** |
+| Detection (`yolo11s` FP32 `416×416`, default) | Live SITL latency (`conf=0.45`) | **~51 ms p50** (18.9 FPS closed-loop; `yolo11n`: 21.0/34.0 ms on bag) |
+| Tracking (`pursuit_tracker` SORT) | Unit tests (`colcon test`) | **8 / 8 passing** *(incl. motion-gated re-lock)* |
 | Localization (`pursuit_localizer` EKF) | Unit tests (`colcon test`) | **3 / 3 passing** |
 | Localization (bbox bottom-center) | Live error on moving car | **0.16 – 1.50 m** *(see `docs/06` & `07`)* |
 | Guidance (PN vs IBVS, 6 trials) | Success / Crashes | **100.0% / 0 crashes** *(both modes)* |

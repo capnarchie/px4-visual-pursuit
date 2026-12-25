@@ -107,7 +107,7 @@ def launch_setup(context, *args, **kwargs):
             actions.extend([detector_node, guidance_node])
         else:
             model_path = os.path.expanduser(
-                '~/Documents/antigravity/epic-salk/models/yolo11n_416_fp32.xml')
+                '~/Documents/antigravity/epic-salk/models/yolo11s_416_fp32.xml')
             detector_node = Node(
                 package='pursuit_detector',
                 executable='yolo_detector',

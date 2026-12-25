@@ -69,8 +69,8 @@ public:
     : Node("yolo_detector"), running_(true), has_new_frame_(false)
     {
         this->declare_parameter<std::string>(
-            "model_path", "/home/dev/Documents/antigravity/epic-salk/models/yolo11n_416_fp32.xml");
-        this->declare_parameter<double>("conf_threshold", 0.25);
+            "model_path", "/home/dev/Documents/antigravity/epic-salk/models/yolo11s_416_fp32.xml");
+        this->declare_parameter<double>("conf_threshold", 0.45);
         this->declare_parameter<double>("iou_threshold", 0.45);
         this->declare_parameter<bool>("publish_debug", true);
         this->declare_parameter<int>("num_threads", 3);

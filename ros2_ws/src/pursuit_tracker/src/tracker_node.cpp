@@ -37,7 +37,7 @@ public:
         this->declare_parameter<double>("iou_threshold", 0.30);
         this->declare_parameter<double>("max_center_dist_ratio", 1.5);
         this->declare_parameter<int>("min_hits", 3);
-        this->declare_parameter<int>("max_age", 35);
+        this->declare_parameter<int>("max_age", 20);
         this->declare_parameter<double>("process_noise", 1.0);
         this->declare_parameter<double>("measurement_noise", 10.0);
         this->declare_parameter<double>("min_motion_px_s", 15.0);

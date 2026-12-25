@@ -98,14 +98,15 @@ public:
         this->declare_parameter<double>("max_ekf_std", 4.0);       // Max EKF pos std (m) allowed for PN
         this->declare_parameter<double>("lost_timeout_s", 1.5);    // Coast duration before LOST -> SEARCH
         this->declare_parameter<int>("acquire_hits", 3);           // Consecutive detections for ACQUIRE -> TRACK
-        this->declare_parameter<double>("kp_range", 0.85);         // PN closing velocity gain (m/s per m)
-        this->declare_parameter<double>("standoff_deadband", 1.5); // Range deadband around standoff_dist (m)
-        this->declare_parameter<double>("target_box_area", 2200.0);// Desired box area in pixels (~8.5m distance at 4m alt)
+        this->declare_parameter<double>("kp_range", 0.85);         // PN forward closing gain (m/s per m)
+        this->declare_parameter<double>("kp_reverse", 1.6);        // Immediate reverse gain when closer than standoff
+        this->declare_parameter<double>("standoff_deadband", 1.5); // Far-side range deadband (zero on close side)
+        this->declare_parameter<double>("target_box_area", 1800.0);// Desired box area in pixels (~9.5m at 4.5m alt)
         this->declare_parameter<double>("kp_yaw", 2.2);            // Yaw rate proportional gain (tracks tight U-turns)
         this->declare_parameter<double>("kp_vel", 1.5);            // Forward velocity proportional gain
         this->declare_parameter<double>("max_forward_vel", 3.2);   // Max horizontal speed (m/s)
         this->declare_parameter<double>("max_accel", 1.8);         // Smooth forward/cruise slew-rate limit (m/s^2)
-        this->declare_parameter<double>("reverse_accel", 3.0);     // Snappier braking/reverse slew-rate limit (m/s^2)
+        this->declare_parameter<double>("reverse_accel", 4.5);     // Fast braking/reverse slew-rate limit (m/s^2)
         this->declare_parameter<double>("max_lat_vel", 0.65);      // Max PN lateral lead velocity (m/s)
         this->declare_parameter<double>("search_yaw_rate", 0.65);  // Search rotation speed (rad/s)
         this->declare_parameter<double>("artificial_delay_ms", 0.0); // Injected perception latency (ms)
@@ -292,6 +293,7 @@ private:
         const double lost_timeout_s = this->get_parameter("lost_timeout_s").as_double();
         const int acquire_hits = this->get_parameter("acquire_hits").as_int();
         const double kp_range = this->get_parameter("kp_range").as_double();
+        const double kp_reverse = this->get_parameter("kp_reverse").as_double();
         const double standoff_deadband = this->get_parameter("standoff_deadband").as_double();
         const double kp_yaw = this->get_parameter("kp_yaw").as_double();
         const double kp_vel = this->get_parameter("kp_vel").as_double();
@@ -319,8 +321,8 @@ private:
             if (target_bottom_y > 380.0f) {
                 body_vx = std::min(body_vx, -3.2f * (target_bottom_y - 380.0f) / 80.0f);
             }
-            body_vx = std::clamp(body_vx, -3.2f, static_cast<float>(max_fwd_vel));
-            reversing_ = (body_vx < -0.5f);
+            body_vx = std::clamp(body_vx, -3.5f, static_cast<float>(max_fwd_vel));
+            reversing_ = (body_vx < -0.2f);
             vel_north = body_vx * std::cos(current_yaw_);
             vel_east = body_vx * std::sin(current_yaw_);
         };
@@ -351,19 +353,17 @@ private:
                 (rx * vry - ry * vrx) / std::max(1.0, R * R), -1.0, 1.0);
             const double a_pn = nav_gain * Vc * lambda_dot;
 
-            // Low-pass filter range to suppress pitch-induced depth chatter
+            // Low-pass filter far-side range; use min(R, filt) so approaching targets trigger instant reverse
             filt_range_ = has_filt_range_ ? (0.25 * R + 0.75 * filt_range_) : R;
             has_filt_range_ = true;
+            const double eff_range = std::min(R, filt_range_);
 
-            // Deadband around standoff_dist so minor noise holds steady instead of hunting
-            const double range_err = filt_range_ - standoff_dist;
+            // Asymmetric deadband: ZERO deadband on close/reverse side, deadband only on far/forward side
             double v_close = 0.0;
-            if (filt_range_ > 18.0) {
-                v_close = 0.0;
-            } else if (range_err > standoff_deadband) {
-                v_close = kp_range * (range_err - standoff_deadband);
-            } else if (range_err < -standoff_deadband) {
-                v_close = kp_range * (range_err + standoff_deadband);
+            if (eff_range < standoff_dist) {
+                v_close = kp_reverse * (eff_range - standoff_dist);
+            } else if (filt_range_ > standoff_dist + standoff_deadband && filt_range_ <= 18.0) {
+                v_close = kp_range * (filt_range_ - (standoff_dist + standoff_deadband));
             }
             v_close = std::clamp(v_close, -3.5, 2.2);
 
@@ -379,12 +379,13 @@ private:
                 tvy -= tv_radial * ury;
             }
 
+            const double ff_weight = (v_close < -0.2) ? 0.25 : 0.5;
             const double v_lat = std::clamp(a_pn * 0.25, -max_lat_vel, max_lat_vel);
-            double v_east = 0.5 * tvx + v_close * urx + v_lat * utx;
-            double v_north = 0.5 * tvy + v_close * ury + v_lat * uty;
+            double v_east = ff_weight * tvx + v_close * urx + v_lat * utx;
+            double v_north = ff_weight * tvy + v_close * ury + v_lat * uty;
 
-            reversing_ = (v_close < -0.5);
-            last_range_ = filt_range_;
+            reversing_ = (v_close < -0.2);
+            last_range_ = eff_range;
             last_v_close_ = v_close;
 
             const double speed_limit = (v_close < 0.0) ? std::max(max_fwd_vel, 3.5) : max_fwd_vel;
