@@ -10,7 +10,7 @@ Camera-only detect–track–localize–pursue pipeline for a simulated quadroto
 
 ![v1.0 Autonomous Visual Pursuit Split-Screen Demo](docs/media/v1_demo.gif)
 
-**[▶ Watch full 30 s HD split-screen video (`v1_demo.mp4`, 2.4 MB)](docs/media/v1_demo.mp4)**
+**[▶ Watch full 63 s HD split-screen video (`v1_demo.mp4`, 4.8 MB)](docs/media/v1_demo.mp4)**
 
 *Left: live onboard camera with OpenVINO YOLO11n FP32 detections, 8-state Eigen SORT track lock, FSM state, altitude, and latency HUD. Right: auto-following top-down ENU EKF radar showing bearing ray, 95% covariance ellipse, ground-truth car, and rolling path trails.*
 
