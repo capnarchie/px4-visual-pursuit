@@ -10,7 +10,9 @@
 #include <chrono>
 #include <cmath>
 #include <algorithm>
+#include <deque>
 #include <string>
+#include <utility>
 
 using namespace std::chrono_literals;
 using namespace px4_msgs::msg;
@@ -86,11 +88,11 @@ public:
         // -------------------------------------------------------------
         // ROS 2 Parameters: Live-tunable Flight & Guidance Gains
         // -------------------------------------------------------------
-        this->declare_parameter<double>("target_altitude", 4.0);   // Hover height (meters)
+        this->declare_parameter<double>("target_altitude", 4.5);   // Hover height (meters, clears 4.0m obstacles)
         this->declare_parameter<double>("takeoff_yaw", 1.5708);    // Takeoff heading (rad): 1.5708 = 90° East facing cars
         this->declare_parameter<std::string>("target_topic", "/tracker/target");
         this->declare_parameter<std::string>("guidance_mode", "pn"); // "pn" (default) or "ibvs"
-        this->declare_parameter<double>("nav_gain", 3.5);          // Proportional Navigation gain N
+        this->declare_parameter<double>("nav_gain", 2.0);          // Proportional Navigation gain N
         this->declare_parameter<double>("standoff_dist", 8.5);     // Desired horizontal standoff range (m)
         this->declare_parameter<double>("max_ekf_std", 4.0);       // Max EKF pos std (m) allowed for PN
         this->declare_parameter<double>("lost_timeout_s", 2.5);    // Coast duration before LOST -> SEARCH
@@ -103,8 +105,9 @@ public:
         this->declare_parameter<double>("max_forward_vel", 3.2);   // Max horizontal speed (m/s)
         this->declare_parameter<double>("max_accel", 1.8);         // Smooth forward/cruise slew-rate limit (m/s^2)
         this->declare_parameter<double>("reverse_accel", 3.0);     // Snappier braking/reverse slew-rate limit (m/s^2)
-        this->declare_parameter<double>("max_lat_vel", 1.2);       // Max PN lateral lead velocity (m/s)
+        this->declare_parameter<double>("max_lat_vel", 0.65);      // Max PN lateral lead velocity (m/s)
         this->declare_parameter<double>("search_yaw_rate", 0.35);  // Search rotation speed (rad/s)
+        this->declare_parameter<double>("artificial_delay_ms", 0.0); // Injected perception latency (ms)
 
         // -------------------------------------------------------------
         // Publishers to PX4 & Telemetry
@@ -165,7 +168,9 @@ private:
         current_state_ = next;
     }
 
-    void detection_callback(const vision_msgs::msg::Detection2DArray::SharedPtr msg)
+    void apply_detection(
+        const vision_msgs::msg::Detection2DArray::SharedPtr &msg,
+        const rclcpp::Time &stamp)
     {
         if (!msg->detections.empty()) {
             const auto &det = msg->detections[0];
@@ -173,13 +178,15 @@ private:
             target_cy_ = static_cast<float>(det.bbox.center.position.y);
             target_box_h_ = static_cast<float>(det.bbox.size_y);
             target_box_area_ = static_cast<float>(det.bbox.size_x * det.bbox.size_y);
-            last_detection_time_ = this->now();
+            last_detection_time_ = stamp;
             target_detected_ = true;
             consecutive_hits_++;
         }
     }
 
-    void target_odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg)
+    void apply_target_odom(
+        const nav_msgs::msg::Odometry::SharedPtr &msg,
+        const rclcpp::Time &stamp)
     {
         target_enu_x_ = msg->pose.pose.position.x;
         target_enu_y_ = msg->pose.pose.position.y;
@@ -187,8 +194,30 @@ private:
         target_enu_vy_ = msg->twist.twist.linear.y;
         const double var = std::max(msg->pose.covariance[0], msg->pose.covariance[7]);
         ekf_std_ = std::sqrt(std::max(0.0, var));
-        last_ekf_time_ = this->now();
+        last_ekf_time_ = stamp;
         has_ekf_ = true;
+    }
+
+    void detection_callback(const vision_msgs::msg::Detection2DArray::SharedPtr msg)
+    {
+        const double delay_ms = this->get_parameter("artificial_delay_ms").as_double();
+        const rclcpp::Time now = this->now();
+        if (delay_ms <= 0.0) {
+            apply_detection(msg, now);
+        } else {
+            det_delay_queue_.emplace_back(now, msg);
+        }
+    }
+
+    void target_odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg)
+    {
+        const double delay_ms = this->get_parameter("artificial_delay_ms").as_double();
+        const rclcpp::Time now = this->now();
+        if (delay_ms <= 0.0) {
+            apply_target_odom(msg, now);
+        } else {
+            odom_delay_queue_.emplace_back(now, msg);
+        }
     }
 
     void odometry_callback(const VehicleOdometry::SharedPtr msg)
@@ -230,6 +259,19 @@ private:
         }
 
         const rclcpp::Time now = this->now();
+
+        // Drain artificially delayed perception messages (for latency robustness sweeps)
+        const double delay_ms = this->get_parameter("artificial_delay_ms").as_double();
+        while (!det_delay_queue_.empty() &&
+               (now - det_delay_queue_.front().first).seconds() * 1000.0 >= delay_ms) {
+            apply_detection(det_delay_queue_.front().second, now);
+            det_delay_queue_.pop_front();
+        }
+        while (!odom_delay_queue_.empty() &&
+               (now - odom_delay_queue_.front().first).seconds() * 1000.0 >= delay_ms) {
+            apply_target_odom(odom_delay_queue_.front().second, now);
+            odom_delay_queue_.pop_front();
+        }
 
         // Check detection timeout (if no detection for 0.8s, target is lost)
         if (target_detected_) {
@@ -334,8 +376,8 @@ private:
             }
 
             const double v_lat = std::clamp(a_pn * 0.25, -max_lat_vel, max_lat_vel);
-            double v_east = tvx + v_close * urx + v_lat * utx;
-            double v_north = tvy + v_close * ury + v_lat * uty;
+            double v_east = 0.5 * tvx + v_close * urx + v_lat * utx;
+            double v_north = 0.5 * tvy + v_close * ury + v_lat * uty;
 
             reversing_ = (v_close < -0.5);
             last_range_ = filt_range_;
@@ -352,9 +394,9 @@ private:
             vel_north = static_cast<float>(v_north);
             vel_east = static_cast<float>(v_east);
 
-            // Keep yaw anchored to live visual pixel error so EKF glitches can't whip the drone away
+            // Keep yaw anchored to live pixel error + gentle PN yaw-rate lead (ENU +lambda_dot = CCW, NED +yawspeed = CW)
             const float error_x = (target_cx_ - 320.0f) / 320.0f;
-            yaw_rate = std::clamp(static_cast<float>(kp_yaw * error_x), -1.5f, 1.5f);
+            yaw_rate = std::clamp(static_cast<float>(kp_yaw * error_x - 0.35 * lambda_dot), -1.8f, 1.8f);
         };
 
         // 6-State FSM
@@ -566,6 +608,8 @@ private:
     rclcpp::Time last_ekf_time_;
     rclcpp::Time lost_enter_time_;
     rclcpp::Time last_telemetry_log_;
+    std::deque<std::pair<rclcpp::Time, vision_msgs::msg::Detection2DArray::SharedPtr>> det_delay_queue_;
+    std::deque<std::pair<rclcpp::Time, nav_msgs::msg::Odometry::SharedPtr>> odom_delay_queue_;
 
     // ROS 2 communication
     rclcpp::TimerBase::SharedPtr timer_;

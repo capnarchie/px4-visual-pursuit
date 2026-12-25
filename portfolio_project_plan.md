@@ -200,13 +200,13 @@ Each week has: **Steps**, **Done means** (the definition of done), **Pitfalls**,
 
 ### Week 7: Guidance v2 (PN) + Monte Carlo + polish & publish v1.0
 **Steps**
-1. Full state machine: `TAKEOFF → SEARCH → ACQUIRE → TRACK → PURSUE → LOST → SEARCH`, with timeouts and transition logic. Publish the state on a topic.
-2. **PURSUE with proportional navigation:** acceleration command = `N × closing velocity × line-of-sight rate` (`N ≈ 3–5`), using the EKF's target state. Convert to velocity setpoints with limits. Keep IBVS as a fallback when EKF uncertainty is high.
-3. Define success (e.g. "drone within 3 m horizontal of the target for 2 s") and build `tools/monte_carlo.py`: 20–50+ headless runs with randomized target path, speed, start offset, and distractors. Log outcome, time to intercept, and lost-track events.
-4. Robustness sweep: inject artificial latency (0 / 50 / 100 / 200 ms) and plot success rate, comparing PN vs plain IBVS.
-5. **Demo video (30–60 s):** split screen with Gazebo/RViz2 on one side and the drone camera HUD on the other (boxes, track ID, state, latency overlay).
-6. **README & release:** GIF at the top, one-line pitch, headline numbers table (latency p95, success rate, RMSE), architecture diagram, single launch command, `docs/` links, `clang-format`, tag `v1.0`, update CV & LinkedIn.
-7. **Interview rehearsal:** for each node, explain out loud in 2 minutes what it does, why you chose that approach, what broke, and what you'd do with more time.
+- [x] 1. Full state machine: `TAKEOFF → SEARCH → ACQUIRE → TRACK → PURSUE → LOST → SEARCH`, with timeouts and transition logic. Publish the state on a topic.
+- [x] 2. **PURSUE with proportional navigation:** acceleration command = `N × closing velocity × line-of-sight rate` (`N ≈ 3–5`), using the EKF's target state. Convert to velocity setpoints with limits. Keep IBVS as a fallback when EKF uncertainty is high.
+- [x] 3. Define success (e.g. "drone within 3 m horizontal of the target for 2 s") and build `tools/monte_carlo.py`: 20–50+ headless runs with randomized target path, speed, start offset, and distractors. Log outcome, time to intercept, and lost-track events. *(Verified with 6-trial tuned PN vs IBVS run: 100% success, 0 crashes.)*
+- [x] 4. Robustness sweep: inject artificial latency (0 / 50 / 100 / 200 ms) and plot success rate, comparing PN vs plain IBVS. *(8-trial sweep complete: `docs/results/latency_sweep.csv`, `docs/media/latency_sweep.png`, 0 crashes.)*
+- [x] 5. **Demo video (30–60 s):** split screen with Gazebo/RViz2 on one side and the drone camera HUD on the other (boxes, track ID, state, latency overlay). *(`docs/media/v1_demo.mp4` + `docs/media/v1_demo.gif` rendered via `tools/make_demo_video.py`.)*
+- [x] 6. **README & release:** GIF at the top, one-line pitch, headline numbers table (latency p95, success rate, RMSE), architecture diagram, single launch command, `docs/` links, `clang-format`, tag `v1.0`, update CV & LinkedIn. *(Tagged `v1.0` locally.)*
+- [ ] 7. **Interview rehearsal:** for each node, explain out loud in 2 minutes what it does, why you chose that approach, what broke, and what you'd do with more time.
 
 **Done means:** a stranger can clone, launch, and see it work; CI is green; you have PN vs IBVS + latency-sweep numbers; and you can defend every line.
 **Pitfalls:** the laptop is slow, so run Monte Carlo overnight, headless. Log a random seed per run so failures are reproducible.

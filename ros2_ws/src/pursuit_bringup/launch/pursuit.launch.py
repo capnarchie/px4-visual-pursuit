@@ -16,6 +16,8 @@ def launch_setup(context, *args, **kwargs):
     rqt_val = LaunchConfiguration('rqt').perform(context)
     hover_val = LaunchConfiguration('hover').perform(context)
     guidance_val = LaunchConfiguration('guidance').perform(context)
+    guidance_mode_val = LaunchConfiguration('guidance_mode').perform(context).lower()
+    delay_ms_val = LaunchConfiguration('delay_ms').perform(context)
     detector_val = LaunchConfiguration('detector').perform(context).lower()
     alt_val = LaunchConfiguration('altitude').perform(context)
     yaw_val = LaunchConfiguration('yaw').perform(context)
@@ -129,6 +131,8 @@ def launch_setup(context, *args, **kwargs):
                     'target_altitude': float(alt_val),
                     'takeoff_yaw': float(yaw_val),
                     'target_topic': '/tracker/target',
+                    'guidance_mode': guidance_mode_val,
+                    'artificial_delay_ms': float(delay_ms_val),
                 }],
                 output='screen'
             )
@@ -194,6 +198,16 @@ def generate_launch_description():
         default_value='true',
         description='Launch visual detector and autonomous IBVS guidance'
     )
+    guidance_mode_arg = DeclareLaunchArgument(
+        'guidance_mode',
+        default_value='pn',
+        description='Guidance law: pn (Proportional Navigation) or ibvs (visual servoing)'
+    )
+    delay_ms_arg = DeclareLaunchArgument(
+        'delay_ms',
+        default_value='0',
+        description='Artificial perception latency in ms (for robustness sweeps)'
+    )
     detector_arg = DeclareLaunchArgument(
         'detector',
         default_value='yolo',
@@ -201,7 +215,7 @@ def generate_launch_description():
     )
     altitude_arg = DeclareLaunchArgument(
         'altitude',
-        default_value='4.0',
+        default_value='4.5',
         description='Hover altitude in meters'
     )
     yaw_arg = DeclareLaunchArgument(
@@ -217,6 +231,8 @@ def generate_launch_description():
         rqt_arg,
         hover_arg,
         guidance_arg,
+        guidance_mode_arg,
+        delay_ms_arg,
         detector_arg,
         altitude_arg,
         yaw_arg,

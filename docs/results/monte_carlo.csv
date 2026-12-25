@@ -1,0 +1,7 @@
+mode,delay_ms,trial,pattern,speed_mps,attempts,boot_ok,success,crashed,active_pct,lost_events,mean_ekf_err_m,ekf_samples,min_alt_m,max_alt_m
+pn,0,1,evasive,1.5,1,True,True,False,72.73,3,3.895,6,4.39,4.58
+pn,0,2,figure8,1.8,1,True,True,False,100.0,0,nan,0,4.65,5.94
+pn,0,3,figure8,1.5,1,True,True,False,100.0,0,nan,0,4.25,5.31
+ibvs,0,1,evasive,1.5,1,True,True,False,72.73,1,3.774,7,4.27,4.47
+ibvs,0,2,figure8,1.8,1,True,True,False,90.91,1,1.349,10,4.34,4.48
+ibvs,0,3,figure8,1.5,1,True,True,False,100.0,0,4.988,10,4.37,4.47

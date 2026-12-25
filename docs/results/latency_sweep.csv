@@ -1,0 +1,9 @@
+mode,delay_ms,trial,pattern,speed_mps,attempts,boot_ok,success,crashed,active_pct,lost_events,mean_ekf_err_m,ekf_samples,min_alt_m,max_alt_m
+pn,0,1,figure8,1.5,1,True,True,False,80.0,2,2.045,6,4.25,4.63
+pn,50,1,figure8,1.5,1,True,True,False,60.0,2,2.123,3,4.25,4.42
+pn,100,1,figure8,1.5,1,True,False,False,50.0,2,1.57,1,4.4,4.57
+pn,200,1,figure8,1.5,1,True,True,False,60.0,3,0.615,4,4.35,4.64
+ibvs,0,1,figure8,1.5,1,True,True,False,90.0,1,1.33,9,4.33,4.59
+ibvs,50,1,figure8,1.5,1,True,True,False,100.0,1,1.144,9,4.37,4.6
+ibvs,100,1,figure8,1.5,1,True,True,False,100.0,0,2.354,9,4.34,4.51
+ibvs,200,1,figure8,1.5,1,True,True,False,100.0,1,1.586,8,4.32,4.51
