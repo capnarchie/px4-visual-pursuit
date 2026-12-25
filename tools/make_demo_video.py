@@ -23,7 +23,7 @@ from std_msgs.msg import Float32, String
 
 PANEL_W = 640
 PANEL_H = 480
-SCALE_PX_M = 12.0  # 12 px per meter (~53 m wide x 40 m tall radar view)
+SCALE_PX_M = 10.5  # 10.5 px per meter so 18m outer ring fits cleanly inside 640x480 panel
 GRID_STEP_M = 4.0
 TRAIL_MAX = 200
 SPAWN_Z = 0.2
@@ -85,10 +85,29 @@ def draw_radar_panel(
         cv2.line(canvas, (0, py), (PANEL_W, py), color, 1)
         gy += GRID_STEP_M
 
-    # Range rings around drone (8.5m standoff dashed-feel ring + 16m ring)
+    # Range rings around drone (9.5m reverse threshold + 18m chase cutoff)
     d_px, d_py = world_to_radar(cx, cy, cx, cy)
-    cv2.circle(canvas, (d_px, d_py), int(round(9.5 * SCALE_PX_M)), (55, 70, 75), 1, cv2.LINE_AA)
-    cv2.circle(canvas, (d_px, d_py), int(round(16.0 * SCALE_PX_M)), (42, 48, 54), 1, cv2.LINE_AA)
+    r_in = int(round(9.5 * SCALE_PX_M))
+    r_out = int(round(18.0 * SCALE_PX_M))
+    cv2.circle(canvas, (d_px, d_py), r_in, (85, 120, 130), 1, cv2.LINE_AA)
+    cv2.circle(canvas, (d_px, d_py), r_out, (68, 78, 90), 1, cv2.LINE_AA)
+
+    def draw_ring_label(text: str, lx: int, ly: int, color: tuple[int, int, int]) -> None:
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        scale = 0.40
+        (tw, th), baseline = cv2.getTextSize(text, font, scale, 1)
+        pad_x, pad_y = 5, 3
+        x1 = lx - tw // 2 - pad_x
+        y1 = ly - th // 2 - pad_y
+        x2 = lx + (tw - tw // 2) + pad_x
+        y2 = ly + (th - th // 2) + baseline + pad_y - 2
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), (24, 26, 30), -1)
+        tx = lx - tw // 2
+        ty = ly + th // 2
+        cv2.putText(canvas, text, (tx, ty), font, scale, color, 1, cv2.LINE_AA)
+
+    draw_ring_label("Too close - backs up (9.5m)", d_px, d_py - r_in, (175, 215, 225))
+    draw_ring_label("Too far - stops chasing (18m)", d_px, d_py - r_out, (150, 165, 180))
 
     def draw_trail(trail: deque, color: tuple[int, int, int], thickness: int = 2) -> None:
         if len(trail) < 2:
@@ -152,7 +171,7 @@ def draw_radar_panel(
     cv2.rectangle(canvas, (0, 0), (PANEL_W, 34), (16, 18, 22), -1)
     r_txt = f"{range_m:.1f}m" if range_m is not None else "--"
     e_txt = f"{err_m:.2f}m" if err_m is not None else "--"
-    header = f"TOP-DOWN EKF RADAR (ENU) | R={r_txt} | Err={e_txt}"
+    header = f"TOP-DOWN EKF RADAR | Dist={r_txt} | Err={e_txt}"
     cv2.putText(
         canvas, header, (12, 23),
         cv2.FONT_HERSHEY_SIMPLEX, 0.56, (230, 235, 240), 1, cv2.LINE_AA
@@ -160,16 +179,16 @@ def draw_radar_panel(
 
     # Bottom legend bar
     cv2.rectangle(canvas, (0, PANEL_H - 30), (PANEL_W, PANEL_H), (16, 18, 22), -1)
-    cv2.circle(canvas, (24, PANEL_H - 15), 5, (245, 245, 245), -1, cv2.LINE_AA)
-    cv2.putText(canvas, "DRONE", (36, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (230, 230, 230), 1, cv2.LINE_AA)
+    cv2.circle(canvas, (22, PANEL_H - 15), 5, (245, 245, 245), -1, cv2.LINE_AA)
+    cv2.putText(canvas, "DRONE", (34, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (230, 230, 230), 1, cv2.LINE_AA)
 
-    cv2.circle(canvas, (122, PANEL_H - 15), 5, (240, 235, 30), -1, cv2.LINE_AA)
-    cv2.putText(canvas, "EKF (95% cov)", (134, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 235, 30), 1, cv2.LINE_AA)
+    cv2.circle(canvas, (124, PANEL_H - 15), 5, (240, 235, 30), -1, cv2.LINE_AA)
+    cv2.putText(canvas, "AI ESTIMATE", (136, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 235, 30), 1, cv2.LINE_AA)
 
-    cv2.rectangle(canvas, (274, PANEL_H - 20), (284, PANEL_H - 10), (60, 235, 80), -1)
-    cv2.putText(canvas, "GT CAR", (292, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (80, 235, 95), 1, cv2.LINE_AA)
+    cv2.rectangle(canvas, (276, PANEL_H - 20), (286, PANEL_H - 10), (60, 235, 80), -1)
+    cv2.putText(canvas, "REAL CAR", (294, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (80, 235, 95), 1, cv2.LINE_AA)
 
-    cv2.putText(canvas, "4m grid | 9.5m standoff ring", (PANEL_W - 235, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (140, 150, 160), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "4m grid", (PANEL_W - 80, PANEL_H - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (140, 150, 160), 1, cv2.LINE_AA)
 
     return canvas
 
@@ -329,7 +348,7 @@ def render_bag(
         Path(out_gif).parent.mkdir(parents=True, exist_ok=True)
         ffmpeg_gif = [
             "ffmpeg", "-y", "-i", out_mp4,
-            "-vf", "fps=12,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer",
+            "-vf", "fps=10,scale=800:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=64[p];[s1][p]paletteuse=dither=bayer",
             out_gif,
         ]
         res_g = subprocess.run(ffmpeg_gif, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)

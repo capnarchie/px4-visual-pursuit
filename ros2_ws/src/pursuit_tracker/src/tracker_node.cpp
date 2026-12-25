@@ -133,7 +133,7 @@ private:
         vision_msgs::msg::Detection2DArray out;
         out.header = header;
 
-        if (locked != nullptr) {
+        if (locked != nullptr && locked->time_since_update <= 3) {
             vision_msgs::msg::Detection2D det;
             det.header = header;
             det.id = std::to_string(locked->id);

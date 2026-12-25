@@ -25,8 +25,8 @@ public:
     LocalizerNode() : Node("localizer_node")
     {
         this->declare_parameter<double>("target_z_height", 0.05);
-        this->declare_parameter<double>("process_noise", 1.5);
-        this->declare_parameter<double>("meas_noise_std", 0.4);
+        this->declare_parameter<double>("process_noise", 1.0);
+        this->declare_parameter<double>("meas_noise_std", 0.8);
         this->declare_parameter<double>("spawn_z", 0.2);
         this->declare_parameter<double>("camera_pitch_rad", 0.42);
 
@@ -47,6 +47,18 @@ public:
                     intrinsics_.fy = msg->k[4];
                     intrinsics_.cx = msg->k[2];
                     intrinsics_.cy = msg->k[5];
+                }
+                if (has_odom_) {
+                    const double cam_t =
+                        static_cast<double>(msg->header.stamp.sec) +
+                        static_cast<double>(msg->header.stamp.nanosec) * 1e-9;
+                    const double sample_offset = latest_odom_t_ - cam_t;
+                    if (!has_clock_offset_ || std::abs(sample_offset - cam_to_odom_offset_) > 1.0) {
+                        cam_to_odom_offset_ = sample_offset;
+                        has_clock_offset_ = true;
+                    } else {
+                        cam_to_odom_offset_ = 0.05 * sample_offset + 0.95 * cam_to_odom_offset_;
+                    }
                 }
             });
 
@@ -88,6 +100,9 @@ private:
 
         drone_enu_ = pursuit_localizer::px4_ned_to_enu(
             p_ned, q_ned_frd, Eigen::Vector3d(0.0, 0.0, spawn_z));
+        const uint64_t ts_us = (msg->timestamp_sample > 0) ? msg->timestamp_sample : msg->timestamp;
+        latest_odom_t_ = static_cast<double>(ts_us) * 1e-6;
+        pose_buffer_.push(latest_odom_t_, drone_enu_);
         has_odom_ = true;
 
         broadcast_tf();
@@ -108,9 +123,16 @@ private:
         pursuit_localizer::CameraExtrinsics ext;
         ext.pitch_rad = this->get_parameter("camera_pitch_rad").as_double();
 
+        const double det_t =
+            static_cast<double>(msg->header.stamp.sec) +
+            static_cast<double>(msg->header.stamp.nanosec) * 1e-9;
+        const double query_t = has_clock_offset_ ? (det_t + cam_to_odom_offset_) : det_t;
+        pursuit_localizer::DronePoseEnu synced_pose = drone_enu_;
+        last_sync_ok_ = pose_buffer_.lookup(query_t, synced_pose, last_sync_lag_ms_);
+
         Eigen::Vector3d hit_enu;
         if (!pursuit_localizer::project_pixel_to_plane(
-                u, v, intrinsics_, ext, drone_enu_, plane_z,
+                u, v, intrinsics_, ext, synced_pose, plane_z,
                 hit_enu, last_cam_pos_, last_ray_dir_)) {
             return;
         }
@@ -207,9 +229,10 @@ private:
                 const double rmse = std::sqrt(sum_sq / static_cast<double>(err_hist_.size()));
                 RCLCPP_INFO(
                     this->get_logger(),
-                    "EKF id=#%s | hit=(%.2f, %.2f) | est=(%.2f, %.2f) | gt=(%.2f, %.2f) | range=%.1fm | err=%.2fm | RMSE=%.2fm%s",
+                    "EKF id=#%s | hit=(%.2f, %.2f) | est=(%.2f, %.2f) | gt=(%.2f, %.2f) | range=%.1fm | err=%.2fm | RMSE=%.2fm | sync=%s(%.0fms)%s",
                     last_track_id_.c_str(), last_hit_enu_.x(), last_hit_enu_.y(),
                     est.x(), est.y(), gt_pos_.x(), gt_pos_.y(), range_m, err_m, rmse,
+                    last_sync_ok_ ? "OK" : "FALLBACK", last_sync_lag_ms_,
                     coasting ? " [COAST]" : "");
             }
         }
@@ -517,11 +540,17 @@ private:
 
     pursuit_localizer::CameraIntrinsics intrinsics_;
     pursuit_localizer::DronePoseEnu drone_enu_;
+    pursuit_localizer::PoseBuffer pose_buffer_;
     pursuit_localizer::GroundTargetEKF ekf_;
 
     bool has_odom_ = false;
     bool has_ray_ = false;
     bool has_gt_ = false;
+    bool has_clock_offset_ = false;
+    bool last_sync_ok_ = false;
+    double latest_odom_t_ = 0.0;
+    double cam_to_odom_offset_ = 0.0;
+    double last_sync_lag_ms_ = 0.0;
     std::string last_track_id_;
     Eigen::Vector3d last_cam_pos_ = Eigen::Vector3d::Zero();
     Eigen::Vector3d last_ray_dir_ = Eigen::Vector3d::UnitX();

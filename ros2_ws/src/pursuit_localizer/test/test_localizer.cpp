@@ -92,3 +92,38 @@ TEST(TargetLocalizerTest, EkfConvergesAndCoastsThroughDropout)
     EXPECT_NEAR(ekf.position().x(), gt_x, 0.8);
     EXPECT_NEAR(ekf.position().y(), gt_y, 0.8);
 }
+
+TEST(TargetLocalizerTest, PoseBufferInterpolatesPositionAndAttitudeSlerp)
+{
+    pursuit_localizer::PoseBuffer buf;
+
+    DronePoseEnu p0;
+    p0.position = Eigen::Vector3d(0.0, 0.0, 4.0);
+    p0.R_enu_flu = Eigen::AngleAxisd(0.0, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+
+    DronePoseEnu p1;
+    p1.position = Eigen::Vector3d(2.0, 0.0, 4.0);
+    p1.R_enu_flu = Eigen::AngleAxisd(M_PI / 2.0, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+
+    buf.push(10.0, p0);
+    buf.push(10.1, p1);
+
+    DronePoseEnu interp;
+    double lag_ms = 0.0;
+    ASSERT_TRUE(buf.lookup(10.05, interp, lag_ms));
+    EXPECT_NEAR(lag_ms, 50.0, 1e-6);
+    EXPECT_NEAR(interp.position.x(), 1.0, 1e-6);
+    EXPECT_NEAR(interp.position.y(), 0.0, 1e-6);
+    EXPECT_NEAR(interp.position.z(), 4.0, 1e-6);
+
+    const Eigen::Vector3d fwd = interp.R_enu_flu * Eigen::Vector3d::UnitX();
+    EXPECT_NEAR(fwd.x(), std::sqrt(2.0) * 0.5, 1e-6);
+    EXPECT_NEAR(fwd.y(), std::sqrt(2.0) * 0.5, 1e-6);
+    EXPECT_NEAR(fwd.z(), 0.0, 1e-6);
+
+    // Clock mismatch falls back to latest pose and returns false
+    DronePoseEnu fallback;
+    double mismatch_lag = 0.0;
+    EXPECT_FALSE(buf.lookup(9999.0, fallback, mismatch_lag));
+    EXPECT_NEAR(fallback.position.x(), 2.0, 1e-6);
+}

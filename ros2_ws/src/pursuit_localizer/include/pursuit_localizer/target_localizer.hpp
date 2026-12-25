@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 
 namespace pursuit_localizer {
 
@@ -23,6 +24,78 @@ struct CameraExtrinsics {
 struct DronePoseEnu {
     Eigen::Vector3d position = Eigen::Vector3d::Zero();
     Eigen::Matrix3d R_enu_flu = Eigen::Matrix3d::Identity();
+};
+
+struct StampedDronePose {
+    double t_sec = 0.0;
+    DronePoseEnu pose;
+};
+
+class PoseBuffer
+{
+public:
+    explicit PoseBuffer(std::size_t max_size = 120) : max_size_(max_size) {}
+
+    void push(double t_sec, const DronePoseEnu &pose)
+    {
+        if (!buf_.empty()) {
+            if (t_sec == buf_.back().t_sec) {
+                buf_.back().pose = pose;
+                return;
+            }
+            if (t_sec < buf_.back().t_sec) {
+                return;
+            }
+        }
+        buf_.push_back(StampedDronePose{t_sec, pose});
+        while (buf_.size() > max_size_) {
+            buf_.pop_front();
+        }
+    }
+
+    bool lookup(double query_t, DronePoseEnu &out, double &lag_ms) const
+    {
+        if (buf_.empty()) {
+            lag_ms = 0.0;
+            return false;
+        }
+        lag_ms = (buf_.back().t_sec - query_t) * 1000.0;
+
+        // Clock mismatch fallback (e.g. PX4 monotonic vs ROS/Gazebo wall clock)
+        if (std::abs(buf_.back().t_sec - query_t) > 2.0) {
+            out = buf_.back().pose;
+            return false;
+        }
+        if (query_t <= buf_.front().t_sec) {
+            out = buf_.front().pose;
+            return true;
+        }
+        if (query_t >= buf_.back().t_sec) {
+            out = buf_.back().pose;
+            return true;
+        }
+
+        for (std::size_t i = 0; i + 1 < buf_.size(); ++i) {
+            const auto &a = buf_[i];
+            const auto &b = buf_[i + 1];
+            if (a.t_sec <= query_t && query_t <= b.t_sec) {
+                const double alpha = (query_t - a.t_sec) / std::max(1e-9, b.t_sec - a.t_sec);
+                out.position = (1.0 - alpha) * a.pose.position + alpha * b.pose.position;
+                const Eigen::Quaterniond qa(a.pose.R_enu_flu);
+                const Eigen::Quaterniond qb(b.pose.R_enu_flu);
+                out.R_enu_flu = qa.slerp(alpha, qb).toRotationMatrix();
+                return true;
+            }
+        }
+        out = buf_.back().pose;
+        return true;
+    }
+
+    std::size_t size() const { return buf_.size(); }
+
+private:
+    std::size_t max_size_;
+    std::deque<StampedDronePose> buf_;
 };
 
 inline Eigen::Matrix3d R_enu_ned()
