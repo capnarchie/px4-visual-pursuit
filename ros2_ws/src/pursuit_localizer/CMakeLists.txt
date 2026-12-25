@@ -11,6 +11,7 @@ find_package(px4_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(vision_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(Eigen3 REQUIRED)
@@ -26,6 +27,7 @@ target_link_libraries(localizer_node
   ${sensor_msgs_TARGETS}
   ${vision_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
   ${visualization_msgs_TARGETS}
   tf2_ros::tf2_ros
   Eigen3::Eigen

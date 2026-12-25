@@ -3,6 +3,7 @@
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <vision_msgs/msg/detection2_d_array.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <visualization_msgs/msg/marker.hpp>
@@ -23,7 +24,7 @@ class LocalizerNode : public rclcpp::Node
 public:
     LocalizerNode() : Node("localizer_node")
     {
-        this->declare_parameter<double>("target_z_height", 0.75);
+        this->declare_parameter<double>("target_z_height", 0.05);
         this->declare_parameter<double>("process_noise", 1.5);
         this->declare_parameter<double>("meas_noise_std", 0.4);
         this->declare_parameter<double>("spawn_z", 0.2);
@@ -33,6 +34,8 @@ public:
 
         pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseStamped>(
             "/localizer/target_pose", 10);
+        odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>(
+            "/localizer/target_odom", 10);
         markers_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
             "/localizer/markers", 10);
 
@@ -98,7 +101,7 @@ private:
 
         const auto &det = msg->detections[0];
         const double u = det.bbox.center.position.x;
-        const double v = det.bbox.center.position.y;
+        const double v = det.bbox.center.position.y + 0.5 * det.bbox.size_y;
         const double plane_z = this->get_parameter("target_z_height").as_double();
         const double meas_std = this->get_parameter("meas_noise_std").as_double();
 
@@ -118,6 +121,9 @@ private:
 
         // Reset EKF cleanly on track ID switch so velocity never explodes from target jumps
         if (det.id != last_track_id_) {
+            if (range_m > 25.0) {
+                return;
+            }
             last_track_id_ = det.id;
             ekf_.init(hit_enu.x(), hit_enu.y());
             ekf_trail_.clear();
@@ -170,6 +176,19 @@ private:
         pose_msg.pose.orientation.z = q_yaw.z();
         pose_msg.pose.orientation.w = q_yaw.w();
         pose_pub_->publish(pose_msg);
+
+        // Publish estimated target pose + velocity + pos covariance for PN guidance
+        const Eigen::Matrix2d cov = ekf_.pos_cov();
+        nav_msgs::msg::Odometry target_odom;
+        target_odom.header = pose_msg.header;
+        target_odom.child_frame_id = "target";
+        target_odom.pose.pose = pose_msg.pose;
+        target_odom.pose.covariance[0] = cov(0, 0);
+        target_odom.pose.covariance[7] = cov(1, 1);
+        target_odom.twist.twist.linear.x = vel.x();
+        target_odom.twist.twist.linear.y = vel.y();
+        target_odom.twist.twist.linear.z = 0.0;
+        odom_pub_->publish(target_odom);
 
         const double range_m = (Eigen::Vector3d(est.x(), est.y(), plane_z) - drone_enu_.position).norm();
         double err_m = -1.0;
@@ -520,6 +539,7 @@ private:
     std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
     rclcpp::TimerBase::SharedPtr timer_;
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;
+    rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr markers_pub_;
     rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
     rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr odom_sub_;

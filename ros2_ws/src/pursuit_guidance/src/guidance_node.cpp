@@ -1,5 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <vision_msgs/msg/detection2_d_array.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <px4_msgs/msg/offboard_control_mode.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
 #include <px4_msgs/msg/vehicle_command.hpp>
@@ -8,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <algorithm>
+#include <string>
 
 using namespace std::chrono_literals;
 using namespace px4_msgs::msg;
@@ -22,8 +25,24 @@ using namespace px4_msgs::msg;
 enum class FlightState {
     TAKEOFF,    // Ascend to target altitude
     SEARCH,     // Target lost: rotate in place to sweep horizon
-    TRACK       // Target in sight: visual servoing (IBVS) to pursue
+    ACQUIRE,    // Hold visual lock for N hits before committing
+    TRACK,      // Image-based visual servoing (IBVS)
+    PURSUE,     // Proportional Navigation (PN) using EKF target odom
+    LOST        // Brief coast toward last EKF pose before SEARCH
 };
+
+inline const char *state_name(FlightState state)
+{
+    switch (state) {
+        case FlightState::TAKEOFF: return "TAKEOFF";
+        case FlightState::SEARCH:  return "SEARCH";
+        case FlightState::ACQUIRE: return "ACQUIRE";
+        case FlightState::TRACK:   return "TRACK";
+        case FlightState::PURSUE:  return "PURSUE";
+        case FlightState::LOST:    return "LOST";
+    }
+    return "UNKNOWN";
+}
 
 class PursuitGuidance : public rclcpp::Node
 {
@@ -35,26 +54,60 @@ public:
         is_offboard_(false),
         current_altitude_(0.0f),
         current_yaw_(0.0f),
+        has_odom_(false),
+        drone_enu_x_(0.0),
+        drone_enu_y_(0.0),
+        drone_enu_vx_(0.0),
+        drone_enu_vy_(0.0),
         target_detected_(false),
         target_cx_(320.0f),
         target_cy_(240.0f),
         target_box_area_(0.0f),
-        last_detection_time_(this->now())
+        target_box_h_(0.0f),
+        consecutive_hits_(0),
+        has_ekf_(false),
+        target_enu_x_(0.0),
+        target_enu_y_(0.0),
+        target_enu_vx_(0.0),
+        target_enu_vy_(0.0),
+        ekf_std_(99.0),
+        last_range_(0.0),
+        last_v_close_(0.0),
+        filt_range_(0.0),
+        has_filt_range_(false),
+        reversing_(false),
+        cmd_vel_north_(0.0f),
+        cmd_vel_east_(0.0f),
+        last_detection_time_(this->now()),
+        last_ekf_time_(this->now()),
+        lost_enter_time_(this->now()),
+        last_telemetry_log_(this->now())
     {
         // -------------------------------------------------------------
         // ROS 2 Parameters: Live-tunable Flight & Guidance Gains
         // -------------------------------------------------------------
-        this->declare_parameter<double>("target_altitude", 2.5);  // Hover height (meters)
-        this->declare_parameter<double>("takeoff_yaw", 1.5708);   // Takeoff heading (rad): 1.5708 = 90° East facing cars
+        this->declare_parameter<double>("target_altitude", 4.0);   // Hover height (meters)
+        this->declare_parameter<double>("takeoff_yaw", 1.5708);    // Takeoff heading (rad): 1.5708 = 90° East facing cars
         this->declare_parameter<std::string>("target_topic", "/tracker/target");
-        this->declare_parameter<double>("target_box_area", 4000.0);// Desired box area in pixels (~5m distance)
-        this->declare_parameter<double>("kp_yaw", 1.2);           // Yaw rate proportional gain
-        this->declare_parameter<double>("kp_vel", 1.5);           // Forward velocity proportional gain
-        this->declare_parameter<double>("max_forward_vel", 3);   // Max forward speed (m/s)
+        this->declare_parameter<std::string>("guidance_mode", "pn"); // "pn" (default) or "ibvs"
+        this->declare_parameter<double>("nav_gain", 3.5);          // Proportional Navigation gain N
+        this->declare_parameter<double>("standoff_dist", 8.5);     // Desired horizontal standoff range (m)
+        this->declare_parameter<double>("max_ekf_std", 4.0);       // Max EKF pos std (m) allowed for PN
+        this->declare_parameter<double>("lost_timeout_s", 2.5);    // Coast duration before LOST -> SEARCH
+        this->declare_parameter<int>("acquire_hits", 3);           // Consecutive detections for ACQUIRE -> TRACK
+        this->declare_parameter<double>("kp_range", 0.85);         // PN closing velocity gain (m/s per m)
+        this->declare_parameter<double>("standoff_deadband", 1.5); // Range deadband around standoff_dist (m)
+        this->declare_parameter<double>("target_box_area", 2200.0);// Desired box area in pixels (~8.5m distance at 4m alt)
+        this->declare_parameter<double>("kp_yaw", 1.2);            // Yaw rate proportional gain
+        this->declare_parameter<double>("kp_vel", 1.5);            // Forward velocity proportional gain
+        this->declare_parameter<double>("max_forward_vel", 3.2);   // Max horizontal speed (m/s)
+        this->declare_parameter<double>("max_accel", 1.8);         // Smooth forward/cruise slew-rate limit (m/s^2)
+        this->declare_parameter<double>("reverse_accel", 3.0);     // Snappier braking/reverse slew-rate limit (m/s^2)
+        this->declare_parameter<double>("max_lat_vel", 1.2);       // Max PN lateral lead velocity (m/s)
         this->declare_parameter<double>("search_yaw_rate", 0.35);  // Search rotation speed (rad/s)
 
         // -------------------------------------------------------------
-        // Publishers to PX4
+        // Publishers to PX4 & Telemetry
         // -------------------------------------------------------------
         offboard_control_mode_pub_ = this->create_publisher<OffboardControlMode>(
             "/fmu/in/offboard_control_mode", 10);
@@ -62,14 +115,20 @@ public:
             "/fmu/in/trajectory_setpoint", 10);
         vehicle_command_pub_ = this->create_publisher<VehicleCommand>(
             "/fmu/in/vehicle_command", 10);
+        state_pub_ = this->create_publisher<std_msgs::msg::String>(
+            "/guidance/state", 10);
 
         // -------------------------------------------------------------
-        // Subscribers: Vision Detections, Drone Odometry, Status
+        // Subscribers: Vision Detections, EKF Target Odom, Drone Odometry, Status
         // -------------------------------------------------------------
         const std::string target_topic = this->get_parameter("target_topic").as_string();
         detections_sub_ = this->create_subscription<vision_msgs::msg::Detection2DArray>(
             target_topic, 10,
             std::bind(&PursuitGuidance::detection_callback, this, std::placeholders::_1));
+
+        target_odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+            "/localizer/target_odom", 10,
+            std::bind(&PursuitGuidance::target_odom_callback, this, std::placeholders::_1));
 
         vehicle_status_sub_ = this->create_subscription<VehicleStatus>(
             "/fmu/out/vehicle_status",
@@ -94,35 +153,58 @@ public:
     }
 
 private:
+    void transition_to(FlightState next, const char *reason)
+    {
+        if (next == current_state_) {
+            return;
+        }
+        RCLCPP_INFO(
+            this->get_logger(),
+            "FSM %s -> %s (%s)",
+            state_name(current_state_), state_name(next), reason);
+        current_state_ = next;
+    }
+
     void detection_callback(const vision_msgs::msg::Detection2DArray::SharedPtr msg)
     {
         if (!msg->detections.empty()) {
             const auto &det = msg->detections[0];
             target_cx_ = static_cast<float>(det.bbox.center.position.x);
             target_cy_ = static_cast<float>(det.bbox.center.position.y);
+            target_box_h_ = static_cast<float>(det.bbox.size_y);
             target_box_area_ = static_cast<float>(det.bbox.size_x * det.bbox.size_y);
             last_detection_time_ = this->now();
             target_detected_ = true;
+            consecutive_hits_++;
         }
+    }
+
+    void target_odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg)
+    {
+        target_enu_x_ = msg->pose.pose.position.x;
+        target_enu_y_ = msg->pose.pose.position.y;
+        target_enu_vx_ = msg->twist.twist.linear.x;
+        target_enu_vy_ = msg->twist.twist.linear.y;
+        const double var = std::max(msg->pose.covariance[0], msg->pose.covariance[7]);
+        ekf_std_ = std::sqrt(std::max(0.0, var));
+        last_ekf_time_ = this->now();
+        has_ekf_ = true;
     }
 
     void odometry_callback(const VehicleOdometry::SharedPtr msg)
     {
-        // In NED, z is negative altitude
+        // In NED, z is negative altitude; ENU maps (E = ned[1], N = ned[0])
         current_altitude_ = -msg->position[2];
+        drone_enu_x_ = msg->position[1];
+        drone_enu_y_ = msg->position[0];
+        drone_enu_vx_ = msg->velocity[1];
+        drone_enu_vy_ = msg->velocity[0];
+        has_odom_ = true;
 
-        // ============================================================
-        // EXERCISE 1: Quaternion to Yaw Angle
-        // ============================================================
-        // PX4 orientation quaternion: q = [w, x, y, z]
-        // Formula for yaw (rotation around Down/Z axis):
-        //   yaw = std::atan2(2.0f * (w * z + x * y), 1.0f - 2.0f * (y * y + z * z))
         float w = msg->q[0];
         float x = msg->q[1];
         float y = msg->q[2];
         float z = msg->q[3];
-
-        // >>> TODO 1: Compute current_yaw_ from quaternion <<<
         current_yaw_ = std::atan2(2.0f * (w * z + x * y), 1.0f - 2.0f * (y * y + z * z));
     }
 
@@ -147,111 +229,258 @@ private:
             offboard_setpoint_counter_++;
         }
 
+        const rclcpp::Time now = this->now();
+
         // Check detection timeout (if no detection for 0.8s, target is lost)
         if (target_detected_) {
-            double time_since_detection = (this->now() - last_detection_time_).seconds();
+            double time_since_detection = (now - last_detection_time_).seconds();
             if (time_since_detection > 0.8) {
                 target_detected_ = false;
+                consecutive_hits_ = 0;
             }
         }
 
-        // ============================================================
-        // YOUR EXERCISES START HERE:
-        // ============================================================
+        // Read live-tunable parameters
+        const std::string guidance_mode = this->get_parameter("guidance_mode").as_string();
+        const double nav_gain = this->get_parameter("nav_gain").as_double();
+        const double standoff_dist = this->get_parameter("standoff_dist").as_double();
+        const double max_ekf_std = this->get_parameter("max_ekf_std").as_double();
+        const double lost_timeout_s = this->get_parameter("lost_timeout_s").as_double();
+        const int acquire_hits = this->get_parameter("acquire_hits").as_int();
+        const double kp_range = this->get_parameter("kp_range").as_double();
+        const double standoff_deadband = this->get_parameter("standoff_deadband").as_double();
+        const double kp_yaw = this->get_parameter("kp_yaw").as_double();
+        const double kp_vel = this->get_parameter("kp_vel").as_double();
+        const double max_fwd_vel = this->get_parameter("max_forward_vel").as_double();
+        const double max_accel = this->get_parameter("max_accel").as_double();
+        const double reverse_accel = this->get_parameter("reverse_accel").as_double();
+        const double max_lat_vel = this->get_parameter("max_lat_vel").as_double();
+        const double search_yaw = this->get_parameter("search_yaw_rate").as_double();
+        const double desired_box_area = this->get_parameter("target_box_area").as_double();
 
-        // Desired body-frame commands
-        float body_vx = 0.0f;    // Forward speed (+X forward, m/s)
-        float body_vy = 0.0f;    // Lateral speed (+Y right, m/s)
-        float yaw_rate = 0.0f;   // Turn rate (rad/s)
+        const double ekf_age = (now - last_ekf_time_).seconds();
+        const bool ekf_ready = has_odom_ && has_ekf_ && (ekf_age < 0.5) && (ekf_std_ <= max_ekf_std);
 
-        // Read parameter gains
-        double kp_yaw = this->get_parameter("kp_yaw").as_double();
-        double kp_vel = this->get_parameter("kp_vel").as_double();
-        double max_fwd_vel = this->get_parameter("max_forward_vel").as_double();
-        double search_yaw = this->get_parameter("search_yaw_rate").as_double();
-        double desired_box_area = this->get_parameter("target_box_area").as_double();
+        float vel_north = 0.0f;
+        float vel_east = 0.0f;
+        float yaw_rate = 0.0f;
+        reversing_ = false;
+        const float target_bottom_y = target_cy_ + 0.5f * target_box_h_;
 
-        // ------------------------------------------------------------
-        // EXERCISE 2: State Transitions & State Actions
-        // ------------------------------------------------------------
-        // Switch between TAKEOFF, SEARCH, and TRACK:
+        auto compute_ibvs = [&]() {
+            const float error_x = (target_cx_ - 320.0f) / 320.0f;
+            yaw_rate = std::clamp(static_cast<float>(kp_yaw * error_x), -2.0f, 2.0f);
+            const float error_area = static_cast<float>((desired_box_area - target_box_area_) / desired_box_area);
+            float body_vx = static_cast<float>(kp_vel * error_area);
+            if (target_bottom_y > 380.0f) {
+                body_vx = std::min(body_vx, -3.2f * (target_bottom_y - 380.0f) / 80.0f);
+            }
+            body_vx = std::clamp(body_vx, -3.2f, static_cast<float>(max_fwd_vel));
+            reversing_ = (body_vx < -0.5f);
+            vel_north = body_vx * std::cos(current_yaw_);
+            vel_east = body_vx * std::sin(current_yaw_);
+        };
+
+        auto compute_pn = [&]() {
+            const double rx = target_enu_x_ - drone_enu_x_;
+            const double ry = target_enu_y_ - drone_enu_y_;
+            const double R = std::hypot(rx, ry);
+            const double R_safe = std::max(0.5, R);
+            const double urx = rx / R_safe;
+            const double ury = ry / R_safe;
+            const double utx = -ury;
+            const double uty = urx;
+
+            double tvx = target_enu_vx_;
+            double tvy = target_enu_vy_;
+            const double t_speed = std::hypot(tvx, tvy);
+            if (t_speed > 3.0) {
+                const double s = 3.0 / t_speed;
+                tvx *= s;
+                tvy *= s;
+            }
+
+            const double vrx = tvx - drone_enu_vx_;
+            const double vry = tvy - drone_enu_vy_;
+            const double Vc = std::clamp(-(vrx * urx + vry * ury), 0.5, 4.0);
+            const double lambda_dot = std::clamp(
+                (rx * vry - ry * vrx) / std::max(1.0, R * R), -1.0, 1.0);
+            const double a_pn = nav_gain * Vc * lambda_dot;
+
+            // Low-pass filter range to suppress pitch-induced depth chatter
+            filt_range_ = has_filt_range_ ? (0.25 * R + 0.75 * filt_range_) : R;
+            has_filt_range_ = true;
+
+            // Deadband around standoff_dist so minor noise holds steady instead of hunting
+            const double range_err = filt_range_ - standoff_dist;
+            double v_close = 0.0;
+            if (range_err > standoff_deadband) {
+                v_close = kp_range * (range_err - standoff_deadband);
+            } else if (range_err < -standoff_deadband) {
+                v_close = kp_range * (range_err + standoff_deadband);
+            }
+            v_close = std::clamp(v_close, -3.5, 2.2);
+
+            // Visual bottom-edge emergency reverse guard (true bottom edge only)
+            if (target_bottom_y > 380.0f) {
+                v_close = std::clamp(
+                    std::min(v_close, -3.5 * (target_bottom_y - 380.0) / 80.0), -3.5, 2.2);
+            }
+            // Strip forward EKF radial feedforward during reverse so lagging vel can't cancel backing up
+            const double tv_radial = tvx * urx + tvy * ury;
+            if (v_close < 0.0 && tv_radial > 0.0) {
+                tvx -= tv_radial * urx;
+                tvy -= tv_radial * ury;
+            }
+
+            const double v_lat = std::clamp(a_pn * 0.25, -max_lat_vel, max_lat_vel);
+            double v_east = tvx + v_close * urx + v_lat * utx;
+            double v_north = tvy + v_close * ury + v_lat * uty;
+
+            reversing_ = (v_close < -0.5);
+            last_range_ = filt_range_;
+            last_v_close_ = v_close;
+
+            const double speed_limit = (v_close < 0.0) ? std::max(max_fwd_vel, 3.5) : max_fwd_vel;
+            const double speed = std::hypot(v_east, v_north);
+            if (speed > speed_limit) {
+                const double scale = speed_limit / speed;
+                v_east *= scale;
+                v_north *= scale;
+            }
+
+            vel_north = static_cast<float>(v_north);
+            vel_east = static_cast<float>(v_east);
+
+            // Keep yaw anchored to live visual pixel error so EKF glitches can't whip the drone away
+            const float error_x = (target_cx_ - 320.0f) / 320.0f;
+            yaw_rate = std::clamp(static_cast<float>(kp_yaw * error_x), -1.5f, 1.5f);
+        };
+
+        // 6-State FSM
         switch (current_state_)
         {
         case FlightState::TAKEOFF:
-            // Condition to leave TAKEOFF: drone reached target altitude (e.g. current_altitude_ >= target_alt - 0.3)
-            // If target_detected_, transition to TRACK. Otherwise, transition to SEARCH.
+            has_filt_range_ = false;
             if (current_altitude_ >= target_alt - 0.3) {
-                current_state_ = target_detected_ ? FlightState::TRACK : FlightState::SEARCH;
-                RCLCPP_INFO(this->get_logger(), "Takeoff complete! Switching state...");
+                if (target_detected_) {
+                    transition_to(FlightState::ACQUIRE, "altitude reached, target in view");
+                } else {
+                    transition_to(FlightState::SEARCH, "altitude reached, scanning");
+                }
             }
             break;
 
         case FlightState::SEARCH:
-            // --------------------------------------------------------
-            // EXERCISE 3: SEARCH Behavior
-            // --------------------------------------------------------
-            // If target_detected_ becomes true, transition to TRACK!
-            // While searching, rotate in place at 'search_yaw' (rad/s) to scan the field.
-            // >>> TODO 3: Implement SEARCH state logic <<<
+            has_filt_range_ = false;
             if (target_detected_) {
-                current_state_ = FlightState::TRACK;
-                RCLCPP_INFO(this->get_logger(), "Target acquired! Switching to TRACK.");
+                transition_to(FlightState::ACQUIRE, "detection received");
             } else {
-                body_vx = 0.0f;
                 yaw_rate = static_cast<float>(search_yaw);
             }
             break;
 
-        case FlightState::TRACK:
-            // --------------------------------------------------------
-            // EXERCISE 4: TRACK Behavior (Image-Based Visual Servoing)
-            // --------------------------------------------------------
-            // If !target_detected_, transition to SEARCH!
-            // When tracking:
-            // 1. Horizontal Error (Image center is 320.0 for 640-wide image):
-            //      error_x = (target_cx_ - 320.0f) / 320.0f;  // Normalized [-1, 1]
-            //      yaw_rate = kp_yaw * error_x;
-            //
-            // 2. Distance Error via Bounding Box Area:
-            //      error_area = (desired_box_area - target_box_area_) / desired_box_area;
-            //      body_vx = kp_vel * error_area;
-            //
-            // >>> TODO 4: Implement TRACK IBVS calculations <<<
+        case FlightState::ACQUIRE:
             if (!target_detected_) {
-                current_state_ = FlightState::SEARCH;
-                RCLCPP_WARN(this->get_logger(), "Target lost! Returning to SEARCH.");
+                transition_to(FlightState::SEARCH, "lost during acquire");
+            } else if (consecutive_hits_ >= acquire_hits) {
+                transition_to(FlightState::TRACK, "lock confirmed");
             } else {
-                // Horizontal pixel error -> Yaw rate
-                float error_x = (target_cx_ - 320.0f) / 320.0f;
-                yaw_rate = static_cast<float>(kp_yaw * error_x);
+                const float error_x = (target_cx_ - 320.0f) / 320.0f;
+                yaw_rate = std::clamp(static_cast<float>(0.5 * kp_yaw * error_x), -1.0f, 1.0f);
+            }
+            break;
 
-                // Box area error -> Forward speed
-                float error_area = static_cast<float>((desired_box_area - target_box_area_) / desired_box_area);
-                body_vx = static_cast<float>(kp_vel * error_area);
+        case FlightState::TRACK:
+            if (!target_detected_) {
+                lost_enter_time_ = now;
+                transition_to(FlightState::LOST, "detection timed out");
+            } else if (guidance_mode == "pn" && ekf_ready) {
+                transition_to(FlightState::PURSUE, "EKF converged, engaging PN");
+                compute_pn();
+            } else {
+                compute_ibvs();
+            }
+            break;
+
+        case FlightState::PURSUE:
+            if (!target_detected_) {
+                lost_enter_time_ = now;
+                has_filt_range_ = false;
+                transition_to(FlightState::LOST, "detection timed out");
+            } else if (guidance_mode != "pn" || !ekf_ready) {
+                has_filt_range_ = false;
+                transition_to(FlightState::TRACK, guidance_mode != "pn" ? "mode=ibvs" : "EKF stale/uncertain");
+                compute_ibvs();
+            } else {
+                compute_pn();
+            }
+            break;
+
+        case FlightState::LOST:
+            has_filt_range_ = false;
+            if (target_detected_) {
+                transition_to(FlightState::TRACK, "target re-acquired");
+            } else if ((now - lost_enter_time_).seconds() >= lost_timeout_s) {
+                transition_to(FlightState::SEARCH, "coast timeout expired");
+            } else if (has_ekf_ && has_odom_) {
+                const double rx = target_enu_x_ - drone_enu_x_;
+                const double ry = target_enu_y_ - drone_enu_y_;
+                const double R = std::hypot(rx, ry);
+                const double coast_speed = std::min(1.0, max_fwd_vel);
+                if (R > 1.0) {
+                    vel_east = static_cast<float>(coast_speed * (rx / R));
+                    vel_north = static_cast<float>(coast_speed * (ry / R));
+                }
+                const double los_yaw = std::atan2(rx, ry);
+                const double yaw_err = std::remainder(los_yaw - current_yaw_, 2.0 * M_PI);
+                yaw_rate = std::clamp(static_cast<float>(kp_yaw * yaw_err), -1.0f, 1.0f);
+            } else {
+                yaw_rate = static_cast<float>(0.5 * search_yaw);
             }
             break;
         }
 
-        // ------------------------------------------------------------
-        // EXERCISE 5: Velocity Clamping & Body-to-World NED Transformation
-        // ------------------------------------------------------------
-        // A. Clamp body_vx to [0.0, max_fwd_vel]:
-        //    (We don't want the drone flying backwards rapidly in v0)
-        body_vx = std::clamp(body_vx, 0.0f, static_cast<float>(max_fwd_vel));
+        // Velocity slew-rate limiter + altitude-floor guard
+        if (current_state_ == FlightState::TAKEOFF) {
+            cmd_vel_north_ = 0.0f;
+            cmd_vel_east_ = 0.0f;
+        } else {
+            const double active_accel = reversing_ ? reverse_accel : max_accel;
+            const float dv_max = static_cast<float>(std::max(0.1, active_accel) * 0.05);
+            const float dn = vel_north - cmd_vel_north_;
+            const float de = vel_east - cmd_vel_east_;
+            const float dv = std::hypot(dn, de);
+            if (dv > dv_max) {
+                const float s = dv_max / dv;
+                cmd_vel_north_ += dn * s;
+                cmd_vel_east_ += de * s;
+            } else {
+                cmd_vel_north_ = vel_north;
+                cmd_vel_east_ = vel_east;
+            }
+            if (current_altitude_ < 1.2f) {
+                cmd_vel_north_ = 0.0f;
+                cmd_vel_east_ = 0.0f;
+            }
+        }
 
-        // Clamp yaw_rate to [-1.0, 1.0] rad/s:
-        yaw_rate = std::clamp(yaw_rate, -2.0f, 2.0f);
+        // Publish current FSM state string every tick
+        std_msgs::msg::String state_msg;
+        state_msg.data = state_name(current_state_);
+        state_pub_->publish(state_msg);
 
-        // B. Project body velocity (vx forward, vy right) into world NED:
-        //    In NED:
-        //      vel_north = body_vx * cos(current_yaw_) - body_vy * sin(current_yaw_)
-        //      vel_east  = body_vx * sin(current_yaw_) + body_vy * cos(current_yaw_)
-        float vel_north = body_vx * std::cos(current_yaw_) - body_vy * std::sin(current_yaw_);
-        float vel_east  = body_vx * std::sin(current_yaw_) + body_vy * std::cos(current_yaw_);
+        // Throttled 2s flight telemetry
+        if ((now - last_telemetry_log_).seconds() >= 2.0) {
+            last_telemetry_log_ = now;
+            RCLCPP_INFO(
+                this->get_logger(),
+                "GUIDANCE | state=%s | alt=%.2fm | R=%.1fm v_close=%.2f | cmd_v=(%.2f, %.2f) | ekf_std=%.2fm | armed=%d offb=%d",
+                state_name(current_state_), current_altitude_, last_range_, last_v_close_,
+                cmd_vel_north_, cmd_vel_east_, ekf_std_, is_armed_ ? 1 : 0, is_offboard_ ? 1 : 0);
+        }
 
         // Send Setpoint to PX4:
-        // - During TAKEOFF: hold position (0, 0, target_z) and yaw 0.0 to ensure solid offboard takeoff
-        // - During TRACK / SEARCH: hold target_z, velocity-steer horizontally via IBVS, yaw at yaw_rate
         TrajectorySetpoint sp{};
         if (current_state_ == FlightState::TAKEOFF) {
             sp.position = {0.0f, 0.0f, target_z};
@@ -260,11 +489,11 @@ private:
             sp.yawspeed = NAN;
         } else {
             sp.position = {NAN, NAN, target_z};
-            sp.velocity = {vel_north, vel_east, NAN};
+            sp.velocity = {cmd_vel_north_, cmd_vel_east_, NAN};
             sp.yaw = NAN;
             sp.yawspeed = yaw_rate;
         }
-        sp.timestamp = this->now().nanoseconds() / 1000;
+        sp.timestamp = now.nanoseconds() / 1000;
         trajectory_setpoint_pub_->publish(sp);
     }
 
@@ -304,20 +533,48 @@ private:
     bool is_offboard_;
     float current_altitude_;
     float current_yaw_;
+    bool has_odom_;
+    double drone_enu_x_;
+    double drone_enu_y_;
+    double drone_enu_vx_;
+    double drone_enu_vy_;
 
     // Target tracking state
     bool target_detected_;
     float target_cx_;
     float target_cy_;
     float target_box_area_;
+    float target_box_h_;
+    int consecutive_hits_;
+
+    // Target EKF state (ENU)
+    bool has_ekf_;
+    double target_enu_x_;
+    double target_enu_y_;
+    double target_enu_vx_;
+    double target_enu_vy_;
+    double ekf_std_;
+    double last_range_;
+    double last_v_close_;
+    double filt_range_;
+    bool has_filt_range_;
+    bool reversing_;
+    float cmd_vel_north_;
+    float cmd_vel_east_;
+
     rclcpp::Time last_detection_time_;
+    rclcpp::Time last_ekf_time_;
+    rclcpp::Time lost_enter_time_;
+    rclcpp::Time last_telemetry_log_;
 
     // ROS 2 communication
     rclcpp::TimerBase::SharedPtr timer_;
     rclcpp::Publisher<OffboardControlMode>::SharedPtr offboard_control_mode_pub_;
     rclcpp::Publisher<TrajectorySetpoint>::SharedPtr trajectory_setpoint_pub_;
     rclcpp::Publisher<VehicleCommand>::SharedPtr vehicle_command_pub_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;
     rclcpp::Subscription<vision_msgs::msg::Detection2DArray>::SharedPtr detections_sub_;
+    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr target_odom_sub_;
     rclcpp::Subscription<VehicleStatus>::SharedPtr vehicle_status_sub_;
     rclcpp::Subscription<VehicleOdometry>::SharedPtr odometry_sub_;
 };

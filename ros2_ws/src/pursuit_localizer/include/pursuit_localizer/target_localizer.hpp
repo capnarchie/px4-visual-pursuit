@@ -172,6 +172,10 @@ public:
         Eigen::Matrix<double, 4, 2> K = P_ * H_.transpose() * S.inverse();
 
         x_ = x_ + K * y;
+        const double v_norm = x_.tail<2>().norm();
+        if (v_norm > 4.0) {
+            x_.tail<2>() *= (4.0 / v_norm);
+        }
         const Eigen::Matrix4d I = Eigen::Matrix4d::Identity();
         P_ = (I - K * H_) * P_;
     }

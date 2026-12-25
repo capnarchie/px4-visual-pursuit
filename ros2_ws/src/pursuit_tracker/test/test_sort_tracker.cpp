@@ -152,6 +152,7 @@ TEST(SortTrackerTest, CenterDistanceFallbackRetainsIdWhenIoUZero)
     TrackerConfig hybrid_cfg;
     hybrid_cfg.min_hits = 2;
     hybrid_cfg.max_center_dist_ratio = 1.5f;
+    hybrid_cfg.min_lock_area = 0.0f;
     SortTracker hybrid_tracker;
     hybrid_tracker.step({initial}, dt, hybrid_cfg);
     ASSERT_NE(hybrid_tracker.step({initial}, dt, hybrid_cfg), nullptr);
@@ -165,6 +166,7 @@ TEST(SortTrackerTest, CenterDistanceFallbackRetainsIdWhenIoUZero)
     TrackerConfig iou_only_cfg;
     iou_only_cfg.min_hits = 2;
     iou_only_cfg.max_center_dist_ratio = 0.0f;
+    iou_only_cfg.min_lock_area = 0.0f;
     SortTracker iou_only_tracker;
     iou_only_tracker.step({initial}, dt, iou_only_cfg);
     ASSERT_NE(iou_only_tracker.step({initial}, dt, iou_only_cfg), nullptr);

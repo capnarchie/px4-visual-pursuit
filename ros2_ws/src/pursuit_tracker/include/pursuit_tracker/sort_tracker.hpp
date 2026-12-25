@@ -317,7 +317,7 @@ public:
                 }
             };
             pick_best(true);
-            if (locked_id_ < 0) {
+            if (locked_id_ < 0 && cfg.min_lock_area <= 0.0f) {
                 pick_best(false);
             }
             locked = find_track(locked_id_);

@@ -117,6 +117,11 @@ def launch_setup(context, *args, **kwargs):
                 executable='tracker_node',
                 output='screen'
             )
+            localizer_node = Node(
+                package='pursuit_localizer',
+                executable='localizer_node',
+                output='screen'
+            )
             guidance_node = Node(
                 package='pursuit_guidance',
                 executable='guidance_node',
@@ -127,7 +132,7 @@ def launch_setup(context, *args, **kwargs):
                 }],
                 output='screen'
             )
-            actions.extend([detector_node, tracker_node, guidance_node])
+            actions.extend([detector_node, tracker_node, localizer_node, guidance_node])
     elif hover_val.lower() in ['1', 'true', 'yes']:
         hover_node = Node(
             package='drone_control',
@@ -196,7 +201,7 @@ def generate_launch_description():
     )
     altitude_arg = DeclareLaunchArgument(
         'altitude',
-        default_value='2.5',
+        default_value='4.0',
         description='Hover altitude in meters'
     )
     yaw_arg = DeclareLaunchArgument(
