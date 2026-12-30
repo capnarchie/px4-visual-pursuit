@@ -1,5 +1,6 @@
 #include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/twist.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <chrono>
 #include <cmath>
 
@@ -23,6 +24,17 @@ public:
         this->declare_parameter<double>("speed", 1.8);              // Forward speed (m/s)
         this->declare_parameter<double>("turn_rate", 0.6);          // Turn rate (rad/s)
         this->declare_parameter<double>("start_delay_s", 17.0);     // Hold car at spawn until PX4/Gazebo boot & drone takes off
+        this->declare_parameter<bool>("wait_for_handoff", false);   // Hold car at spawn until /mission/handoff is true
+
+        handoff_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/mission/handoff", 10,
+            [this](const std_msgs::msg::Bool::SharedPtr msg) {
+                if (msg->data && !handoff_received_) {
+                    handoff_received_ = true;
+                    start_time_ = this->get_clock()->now();
+                    RCLCPP_INFO(this->get_logger(), "Mission handoff received; starting target timer.");
+                }
+            });
 
         // -------------------------------------------------------------
         // STUDY STEP 2: The Publisher
@@ -57,10 +69,14 @@ private:
         double turn_rate = this->get_parameter("turn_rate").as_double();
 
         // Calculate elapsed time 't' in seconds since node started
+        geometry_msgs::msg::Twist twist{};
+        if (this->get_parameter("wait_for_handoff").as_bool() && !handoff_received_) {
+            cmd_vel_pub_->publish(twist);
+            return;
+        }
         double t = (this->get_clock()->now() - start_time_).seconds();
         double start_delay_s = this->get_parameter("start_delay_s").as_double();
 
-        geometry_msgs::msg::Twist twist{};
         if (t < start_delay_s) {
             cmd_vel_pub_->publish(twist);
             return;
@@ -124,8 +140,10 @@ private:
     }
 
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr handoff_sub_;
     rclcpp::TimerBase::SharedPtr timer_;
     rclcpp::Time start_time_;
+    bool handoff_received_ = false;
 };
 
 int main(int argc, char *argv[])

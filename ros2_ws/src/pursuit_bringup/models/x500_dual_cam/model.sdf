@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sdf version="1.9">
+  <model name="x500_dual_cam">
+    <include merge="true">
+      <uri>x500</uri>
+    </include>
+
+    <!-- Existing forward-tilted tracking camera (24 deg down) -->
+    <include merge="true">
+      <uri>model://mono_cam</uri>
+      <pose>.12 .03 .242 0 0.42 0</pose>
+    </include>
+    <joint name="CameraJoint" type="fixed">
+      <parent>base_link</parent>
+      <child>mono_cam/base_link</child>
+      <pose relative_to="base_link">.12 .03 .242 0 0.42 0</pose>
+    </joint>
+
+    <!-- Downward nadir camera (90 deg straight down) for satellite map matching -->
+    <link name="down_cam_link">
+      <pose relative_to="base_link">0 0 -0.10 0 1.5708 0</pose>
+      <inertial>
+        <mass>0.03</mass>
+        <inertia>
+          <ixx>0.00001</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>0.00001</iyy>
+          <iyz>0</iyz>
+          <izz>0.00001</izz>
+        </inertia>
+      </inertial>
+      <gravity>false</gravity>
+      <sensor name="down_imager" type="camera">
+        <pose>0 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>1.45</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>480</height>
+          </image>
+          <clip>
+            <near>0.1</near>
+            <far>3000</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>15</update_rate>
+        <visualize>false</visualize>
+        <topic>down_camera</topic>
+      </sensor>
+    </link>
+    <joint name="DownCameraJoint" type="fixed">
+      <parent>base_link</parent>
+      <child>down_cam_link</child>
+    </joint>
+
+    <!-- Evaluation-only ground-truth pose publisher (NEVER read by VPS or PX4) -->
+    <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+      <publish_link_pose>false</publish_link_pose>
+      <publish_nested_model_pose>false</publish_nested_model_pose>
+      <publish_model_pose>true</publish_model_pose>
+      <use_pose_vector_msg>false</use_pose_vector_msg>
+      <update_frequency>30</update_frequency>
+      <topic>/drone/gt_pose</topic>
+    </plugin>
+  </model>
+</sdf>

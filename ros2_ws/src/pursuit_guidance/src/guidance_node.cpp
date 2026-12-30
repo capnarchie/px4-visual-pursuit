@@ -1,6 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <vision_msgs/msg/detection2_d_array.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <px4_msgs/msg/offboard_control_mode.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
@@ -110,6 +111,7 @@ public:
         this->declare_parameter<double>("max_lat_vel", 0.65);      // Max PN lateral lead velocity (m/s)
         this->declare_parameter<double>("search_yaw_rate", 0.65);  // Search rotation speed (rad/s)
         this->declare_parameter<double>("artificial_delay_ms", 0.0); // Injected perception latency (ms)
+        this->declare_parameter<bool>("wait_for_handoff", false);    // Wait for /mission/handoff before taking control
 
         // -------------------------------------------------------------
         // Publishers to PX4 & Telemetry
@@ -147,6 +149,18 @@ public:
             "/fmu/out/vehicle_odometry",
             rclcpp::SensorDataQoS(),
             std::bind(&PursuitGuidance::odometry_callback, this, std::placeholders::_1));
+
+        handoff_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/mission/handoff", 10,
+            [this](const std_msgs::msg::Bool::SharedPtr msg) {
+                if (msg->data && !handoff_received_) {
+                    handoff_received_ = true;
+                    offboard_setpoint_counter_ = 20;
+                    has_filt_range_ = false;
+                    RCLCPP_INFO(this->get_logger(), "Mission HANDOFF received -> engaging terminal visual pursuit!");
+                    transition_to(target_detected_ ? FlightState::ACQUIRE : FlightState::SEARCH, "mission handoff");
+                }
+            });
 
         // -------------------------------------------------------------
         // Control Loop Timer: 20 Hz (50 ms)
@@ -242,6 +256,10 @@ private:
 
     void control_loop()
     {
+        if (this->get_parameter("wait_for_handoff").as_bool() && !handoff_received_) {
+            return;
+        }
+
         // 1. Offboard Heartbeat: PX4 requires streaming setpoints before switching mode
         publish_offboard_control_mode();
 
@@ -598,6 +616,7 @@ private:
     double filt_range_;
     bool has_filt_range_;
     bool reversing_;
+    bool handoff_received_ = false;
     float cmd_vel_north_;
     float cmd_vel_east_;
 
@@ -618,6 +637,7 @@ private:
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr target_odom_sub_;
     rclcpp::Subscription<VehicleStatus>::SharedPtr vehicle_status_sub_;
     rclcpp::Subscription<VehicleOdometry>::SharedPtr odometry_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr handoff_sub_;
 };
 
 int main(int argc, char *argv[])
