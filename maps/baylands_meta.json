@@ -1,0 +1,60 @@
+{
+  "world": "baylands_mission",
+  "source_model": "https://fuel.gazebosim.org/1.0/OpenRobotics/models/baylands",
+  "x_min": -180.0,
+  "x_max": 560.0,
+  "y_min": -220.0,
+  "y_max": 300.0,
+  "width_m": 740.0,
+  "height_m": 520.0,
+  "width_px": 1480,
+  "height_px": 1040,
+  "m_per_px": 0.5,
+  "dem_nx": 149,
+  "dem_ny": 105,
+  "takeoff_z_m": -1.441,
+  "waypoints_xy": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      122.0,
+      25.0
+    ],
+    [
+      265.0,
+      -105.0
+    ],
+    [
+      415.0,
+      -90.0
+    ],
+    [
+      455.0,
+      55.0
+    ],
+    [
+      340.0,
+      175.0
+    ],
+    [
+      170.0,
+      195.0
+    ],
+    [
+      35.0,
+      150.0
+    ],
+    [
+      -95.0,
+      82.0
+    ]
+  ],
+  "goal_enu_m": [
+    -95.0,
+    82.0
+  ],
+  "goal_z_m": -1.588,
+  "total_route_m": 1245.4
+}

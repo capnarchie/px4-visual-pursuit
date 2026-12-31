@@ -39,6 +39,8 @@ install(TARGETS vps_node mission_node ew_spoof_node
 install(DIRECTORY include/
   DESTINATION include)
 
+ament_export_include_directories(include)
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_vps test/test_vps.cpp)

@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sdf version="1.9">
+  <world name="baylands_mission">
+    <physics type="ode">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>250</real_time_update_rate>
+    </physics>
+    <plugin name="gz::sim::systems::Physics" filename="gz-sim-physics-system"/>
+    <plugin name="gz::sim::systems::UserCommands" filename="gz-sim-user-commands-system"/>
+    <plugin name="gz::sim::systems::SceneBroadcaster" filename="gz-sim-scene-broadcaster-system"/>
+    <plugin name="gz::sim::systems::Contact" filename="gz-sim-contact-system"/>
+    <plugin name="gz::sim::systems::Imu" filename="gz-sim-imu-system"/>
+    <plugin name="gz::sim::systems::AirPressure" filename="gz-sim-air-pressure-system"/>
+    <plugin name="gz::sim::systems::Magnetometer" filename="gz-sim-magnetometer-system"/>
+    <plugin name="gz::sim::systems::ApplyLinkWrench" filename="gz-sim-apply-link-wrench-system"/>
+    <plugin name="gz::sim::systems::NavSat" filename="gz-sim-navsat-system"/>
+    <plugin name="gz::sim::systems::Sensors" filename="gz-sim-sensors-system">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <gravity>0 0 -9.8</gravity>
+    <wind>
+      <linear_velocity>2.8 -2.1 0</linear_velocity>
+    </wind>
+    <plugin filename="gz-sim-wind-effects-system" name="gz::sim::systems::WindEffects">
+      <force_approximation_scaling_factor>0.35</force_approximation_scaling_factor>
+      <horizontal>
+        <magnitude>
+          <time_for_rise>6</time_for_rise>
+          <sin><amplitude_percent>0.45</amplitude_percent><period>14</period></sin>
+          <noise type="gaussian"><mean>0</mean><stddev>0.12</stddev></noise>
+        </magnitude>
+        <direction>
+          <time_for_rise>10</time_for_rise>
+          <sin><amplitude>0.35</amplitude><period>22</period></sin>
+        </direction>
+      </horizontal>
+      <vertical>
+        <noise type="gaussian"><mean>0</mean><stddev>0.04</stddev></noise>
+      </vertical>
+    </plugin>
+    <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
+    <atmosphere type="adiabatic"/>
+    <scene>
+      <ambient>0.78 0.80 0.84 1</ambient>
+      <background>0.58 0.75 0.92 1</background>
+      <grid>false</grid>
+      <sky>
+        <clouds>true</clouds>
+      </sky>
+      <shadows>false</shadows>
+    </scene>
+    <light name="sunUTC" type="directional">
+      <pose>0 0 500 0 0 0</pose>
+      <cast_shadows>false</cast_shadows>
+      <intensity>1.25</intensity>
+      <direction>0.18 0.45 -0.87</direction>
+      <diffuse>0.96 0.94 0.88 1</diffuse>
+      <specular>0.22 0.22 0.22 1</specular>
+    </light>
+    <!-- Fast analytic ground plane so ODE runs at 1.0x real-time instead of colliding 1.4M DAE triangles -->
+    <model name="baylands_ground_plane">
+      <static>true</static>
+      <pose>0 0 -1.44 0 0 0</pose>
+      <link name="link">
+        <collision name="c">
+          <geometry><plane><normal>0 0 1</normal><size>1400 1400</size></plane></geometry>
+        </collision>
+      </link>
+    </model>
+    <!-- Full-fidelity local OpenRobotics/models/baylands visuals (no 1.4M-tri ODE collision stall) -->
+    <model name="park">
+      <pose>205 155 -2.3 0 0 0</pose>
+      <static>true</static>
+      <link name="body">
+        <visual name="v1">
+          <geometry><mesh><uri>file:///home/dev/.gz/fuel/fuel.gazebosim.org/openrobotics/models/baylands/3/media/baylands_01.DAE</uri></mesh></geometry>
+        </visual>
+      </link>
+      <link name="body2">
+        <visual name="v2">
+          <geometry><mesh><uri>file:///home/dev/.gz/fuel/fuel.gazebosim.org/openrobotics/models/baylands/3/media/baylands_02.DAE</uri></mesh></geometry>
+        </visual>
+      </link>
+      <link name="body3">
+        <visual name="v3">
+          <geometry><mesh><uri>file:///home/dev/.gz/fuel/fuel.gazebosim.org/openrobotics/models/baylands/3/media/baylands_03.DAE</uri></mesh></geometry>
+        </visual>
+      </link>
+    </model>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Coast Water</uri>
+      <name>coast_water</name>
+      <pose>205 155 -3.0 0 0 0</pose>
+    </include>
+    <spherical_coordinates>
+      <surface_model>EARTH_WGS84</surface_model>
+      <world_frame_orientation>ENU</world_frame_orientation>
+      <latitude_deg>37.412173071650805</latitude_deg>
+      <longitude_deg>-121.998878727967</longitude_deg>
+      <elevation>38</elevation>
+    </spherical_coordinates>
+    <!-- Dynamic moving target vehicle (Red Hatchback) patrolling NW Baylands asphalt lot -->
+    <model name="target_red">
+      <pose>-95.00 82.00 -1.42 0 0 0.0</pose>
+      <static>false</static>
+      <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
+        <topic>/target/cmd_vel</topic>
+      </plugin>
+      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+        <publish_link_pose>false</publish_link_pose>
+        <publish_nested_model_pose>true</publish_nested_model_pose>
+        <update_frequency>30</update_frequency>
+        <topic>/target/pose</topic>
+      </plugin>
+      <link name="chassis">
+        <inertial>
+          <pose>0 0 0.6 0 0 0</pose>
+          <mass>800.0</mass>
+          <inertia>
+            <ixx>400.0</ixx><ixy>0</ixy><ixz>0</ixz>
+            <iyy>1200.0</iyy><iyz>0</iyz><izz>1400.0</izz>
+          </inertia>
+        </inertial>
+        <collision name="collision">
+          <pose>0 0 0.75 0 0 0</pose>
+          <geometry><box><size>3.8 1.9 1.5</size></box></geometry>
+          <surface><friction><ode><mu>0.0</mu><mu2>0.0</mu2></ode></friction></surface>
+        </collision>
+        <visual name="body_visual">
+          <pose>0 0 0 0 0 1.57079632679</pose>
+          <geometry>
+            <mesh>
+              <scale>0.0254 0.0254 0.0254</scale>
+              <uri>model://hatchback_red/meshes/hatchback.obj</uri>
+            </mesh>
+          </geometry>
+        </visual>
+      </link>
+    </model>
+    <include>
+      <name>escort_pickup</name>
+      <uri>file:///home/dev/Documents/antigravity/epic-salk/ros2_ws/src/pursuit_bringup/models/pickup</uri>
+      <pose>-82.00 72.00 -1.54 0 0 0.12</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <name>escort_suv</name>
+      <uri>file:///home/dev/Documents/antigravity/epic-salk/ros2_ws/src/pursuit_bringup/models/suv</uri>
+      <pose>-109.00 91.00 -1.55 0 0 2.95</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>model://x500_valley</uri>
+      <name>x500_valley_0</name>
+      <pose>0 0 -1.16 0 0 0</pose>
+    </include>
+  </world>
+</sdf>

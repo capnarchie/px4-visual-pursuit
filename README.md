@@ -1,8 +1,34 @@
-# PX4 Visual Pursuit: Zero-GPS (v2.1) · C-UAV (v3.0) · Swarm (v4.0) · NOE Avoidance (v5.0) · EW Guard (v6.0)
+# AEGIS / PX4 Visual Pursuit: Baylands 1.28 km Closed-Loop VPS + Wind 60 FPS Autonomy (v10.0) · Zero-GPS (v2.1) · C-UAV (v3.0) · Swarm (v4.0) · EW Guard (v6.0)
 
 [![CI](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml/badge.svg)](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml)
 
-End-to-end **GPS-denied** satellite map-matching, **fixed-camera FPV visual terminal intercept**, **cooperative counter-UAV swarm**, **monocular optical-flow NOE avoidance**, and **EW spoof-guard autonomy** — verified across **505 automated qualification trials** and supervised via the **AEGIS Web GCS** (C++, ROS 2 Kilted, OpenVINO INT8, OpenCV CSRT, Eigen, PX4 SITL, Gazebo Harmonic).
+End-to-end **multi-kilometer autonomous UAV stack** running live inside **PX4's official `OpenRobotics/models/baylands` (`783×553 m` artist-built park)** — combining **Closed-Loop Visual-VPS Navigation** (`VpsNavFilter` fusing exact odometry increments + `SAT-NCC` map-matching, **`0.55 m` median nav error**), **mid-flight EW GPS Spoof Cutover** with plain-English HUD (`GPS vs CAM GAP`, `SPOOF METER`), **`3.5 m/s` crosswind + `±45%` gusts**, **Hybrid 3D LiDAR Point Cloud + Catmull-Rom 3D Spline A***, **50 Hz lock-free jerk-limited smooth dynamics**, and **OpenVINO INT8 `yolo11s` lead-pursuit terminal strike on a moving red hatchback** on a laptop CPU (C++, ROS 2 Kilted, Eigen, PX4 SITL, Gazebo Harmonic), verified across **505 qualification trials** and **56/56 unit tests**.
+
+---
+
+## Flagship Demo: PX4 Baylands 1.28 km Closed-Loop VPS + Wind 60 FPS Autonomy (v10.0)
+
+![v10.0 PX4 Baylands 1.28 km Closed-Loop VPS + Wind 60 FPS Showreel](docs/media/v9_baylands_hero.gif)
+
+**[▶ Watch v10.0 720p60 H.264 Shareable Video (`v9_baylands_hero.mp4`, 25.1 MB)](docs/media/v9_baylands_hero.mp4)** *(local unconstrained `1080p60` master saved at `docs/media/v9_baylands_hero_1080p60.mp4`, `96.9 MB`, `8,102` frames @ `60.00 FPS`)*
+
+*One raw uncut **1× sim-time 60 FPS** mission (zero cuts, zero end-card, **`8,102` frames @ `60.00 FPS`**, `135.03 s`) spanning **`1.28 km`** across **`OpenRobotics/models/baylands`** under **`3.5 m/s` crosswind + `±45%` gusts**: launches in GNSS → **detects live EW GPS spoof** and latches autonomously into **Closed-Loop Visual-VPS Navigation** (`VpsNavFilter` integrating exact odometry deltas + uncertainty-gated 2-frame `SAT-NCC` fixes → **`0.55 m` median nav error**, `2.55 m` raw match error, `0.55` corr) → flies **Long-Horizon (`79×79×32`, `38 m` depth, `-4.6°` depth tilt) Weighted 3D A\* (`inflate_xy=4`, `5.4 m` cached repulsion) + centripetal Catmull-Rom 3D spline** with **true post-canopy NOE climb & descent** (`AGL 7.6 m → 15.1 m → 8.6 m`, clearing all **`45,766`** exact 3D obstacle points with **`0` hits** and **`4.36 m` min clearance**) and **age+range-pruned `60 Hz` Hybrid 3D LiDAR point cloud (`3,200` pts)** → wakes **OpenVINO INT8 `yolo11s`** at the NW Baylands parking lot → executes **dynamic lead-pursuit `IMPACT!`** on the **oval-patrolling red hatchback** in **`123.84 s`** (`0` crashes).*
+
+### Clean Separated 3×2 Telemetry Layout (`640×521` per panel, `60.00 FPS`)
+- **Top Row:** `FPV + Tactical HUD + Intent-Colored 60 Hz AR Catmull-Rom Ribbon & Chevrons + YOLO11s Box` · `Stabilized 3rd-Person Chase Cam (Baylands, counter-roll gimbal)` · **`Heading-Locked Hybrid 3D LiDAR Point Cloud + Translucent Canopy Shells + 10/20/30 m Radar Rings + Animated Spline`** (`BELOW` / `BAND` / `ABOVE` height-graded points, lock-free `60 Hz` render)
+- **Bottom Row:** `Depth Perception (38 m) + Forward-Corridor Box & Threat Reticle` · `Nadir Patch + SAT-NCC Heatmap + Plain-English Anti-Spoof Guard (GPS vs CAM GAP, SPOOF METER, SPOOF ALARM LIMIT)` · `Baylands Overhead Orthomap (altitude-colored track + live ±45° FOV cone + red dashed spoofed GPS track + moving target ring) + Dynamic Elevation Profile w/ NOE Ref + 6-KPI Deck (CLOSED-LOOP VPS)`
+
+### A/B Sensor Ablation: RGB-D Depth vs Single-RGB OpenVINO MiDaS v2.1 Small (CPU)
+
+| Depth Source | Dist Flown | Impact | Crashes | 3D Obs Hits | EW Spoof | YOLO11s Lock | Closed-Loop Nav Err (p50) | SAT-NCC Err (p50) | Corr (p50) | Avg Speed | 3D A* Plan |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|---:|---:|---:|---:|---:|
+| **`rgbd` v10.0** (60 FPS record) | **`1,280.1 m`** | **YES** | **`0`** | **`0`** (`4.36 m` clr) | **YES** | **YES** | **`0.55 m`** | **`2.55 m`** | **`0.55`** | **`10.18 m/s`** | `19.64 ms` |
+| **`rgbd` v10.0** (30 Hz fail-fast) | **`1,327.2 m`** | **YES** | **`0`** | **`0`** (`4.79 m` clr) | **YES** | **YES** | **`0.97 m`** | `3.63 m` | **`0.58`** | **`10.19 m/s`** | `20.03 ms` |
+| **`rgbd` v9.5.2** (open-loop VPS) | `1,230.7 m` | **YES** | **`0`** | **`0`** (`3.67 m` clr) | **YES** | **YES** | — | `2.85 m` | `0.69` | `10.79 m/s` | `21.79 ms` |
+| **`mono_openvino`** (v9.3, MiDaS CPU) | `726.4 m` (timeout) | — | **`0`** | **`0`** (`2.61 m` clr) | **YES** | — | — | `23.58 m` | `0.29` | `3.24 m/s` | `19.64 ms` |
+
+- **Baylands World & C++ Stack:** [build_baylands_world.py](tools/build_baylands_world.py), [baylands_mission.launch.py](ros2_ws/src/pursuit_bringup/launch/baylands_mission.launch.py), [vps_nav_filter.hpp](ros2_ws/src/pursuit_vps/include/pursuit_vps/vps_nav_filter.hpp) (exact `predict_delta`, uncertainty-gated 2-frame `SAT-NCC` fusion), [voxel_planner_3d.hpp](ros2_ws/src/pursuit_guidance/include/pursuit_guidance/voxel_planner_3d.hpp) (`79×79×32`, `RES=0.9 m`, DEM-anchored Z, `38 m` depth, `cam_pitch_rad=0.08`, Weighted `1.25×` A*, `MAX_EXPANSIONS=14000`, centripetal Catmull-Rom spline), [valley_planner_node.cpp](ros2_ws/src/pursuit_guidance/src/valley_planner_node.cpp) (lock-free `50 Hz` jerk-limited sim-dt control + moving target lead-pursuit + `MultiThreadedExecutor(5)` + `60 Hz` Hybrid LiDAR viz), [record_baylands_demo.py](tools/record_baylands_demo.py) (with `--fail-fast` early-abort & 15 s heartbeats; **56 / 56 unit tests passing** across `pursuit_vps` + `pursuit_guidance`).
+- **Launch:** `ros2 launch pursuit_bringup baylands_mission.launch.py depth_source:=rgbd` (or `depth_source:=mono_openvino`).
 
 ---
 

@@ -27,6 +27,8 @@
       <span id="mode-pill" class="pill pill-cyan">STANDBY</span>
       <select id="mission-select" title="Select mission mode">
         <option value="demo">Demo Simulation</option>
+        <option value="v7_valley">v7.0 Forest-to-Village 3D (RGB-D)</option>
+        <option value="v7_valley_mono">v7.0 Forest-to-Village 3D (MiDaS Mono)</option>
         <option value="v5_noe">v5.0 NOE Avoidance</option>
         <option value="v3_cuav">v3.0 C-UAV Intercept</option>
         <option value="v4_swarm">v4.0 2v2 Swarm</option>
@@ -197,6 +199,11 @@
     <!-- TAB 3: REPLAYS -->
     <section id="tab-replays" class="tab-panel">
       <div class="replays-grid">
+        <article class="card replay-card">
+          <div class="card-head"><span class="card-title">v7.0 · Forest-to-Village 3D Valley (FLAGSHIP)</span><span class="pill pill-emerald">VERIFIED</span></div>
+          <img src="/media/v7_valley_hero.gif" alt="v7.0 Forest-to-Village 3D Autonomy demo" loading="lazy"/>
+          <p class="replay-desc">108 sunlit PBR 3D trees + 10 textured village houses. Real-time 3D voxel map + 26-connected 3D A* planner: 0 collisions in both RGB-D (2.15 m clr) and single-RGB OpenVINO MiDaS (1.26 m clr) into IMPACT!</p>
+        </article>
         <article class="card replay-card">
           <div class="card-head"><span class="card-title">v6.0 · EW Spoof Guard &amp; Comms-Cut</span><span class="pill pill-emerald">VERIFIED</span></div>
           <img src="/media/v6_ew_spoof_demo.gif" alt="v6.0 EW Spoof Guard demo" loading="lazy"/>

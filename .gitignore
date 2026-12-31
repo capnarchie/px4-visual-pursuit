@@ -2,6 +2,7 @@
 ros2_ws/build/
 ros2_ws/install/
 ros2_ws/log/
+/log/
 
 # Submodules / external repositories (built locally)
 PX4-Autopilot/
@@ -23,6 +24,7 @@ __pycache__/
 *.pt
 *.onnx
 *.bin
+!maps/*.bin
 *.xml
 !**/package.xml
 !models/sample_*
@@ -32,3 +34,8 @@ bags/
 *.mcap
 *.db3
 *.mp4
+!docs/media/v9_baylands_hero.mp4
+docs/media/*_1080p60.mp4
+docs/media/yolo_verify/
+models/*.onnx
+tools/qual_sim_runner

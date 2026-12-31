@@ -14,6 +14,7 @@ find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(pursuit_localizer REQUIRED)
+find_package(pursuit_vps QUIET)
 find_package(Eigen3 REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(cv_bridge REQUIRED)
@@ -73,6 +74,27 @@ ament_target_dependencies(noe_pilot_node
 )
 target_link_libraries(noe_pilot_node Eigen3::Eigen ${OpenCV_LIBS})
 
+find_package(OpenVINO QUIET)
+if(OpenVINO_FOUND)
+  add_executable(valley_planner_node src/valley_planner_node.cpp)
+  target_include_directories(valley_planner_node PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+  )
+  ament_target_dependencies(valley_planner_node
+    rclcpp
+    vision_msgs
+    px4_msgs
+    geometry_msgs
+    sensor_msgs
+    std_msgs
+    cv_bridge
+    pursuit_vps
+  )
+  target_link_libraries(valley_planner_node Eigen3::Eigen ${OpenCV_LIBS} openvino::runtime)
+  install(TARGETS valley_planner_node DESTINATION lib/${PROJECT_NAME})
+endif()
+
 ament_export_include_directories(include)
 
 install(DIRECTORY include/
@@ -100,6 +122,12 @@ if(BUILD_TESTING)
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   )
   target_link_libraries(test_noe_optical_flow Eigen3::Eigen ${OpenCV_LIBS})
+
+  ament_add_gtest(test_voxel_planner_3d test/test_voxel_planner_3d.cpp)
+  target_include_directories(test_voxel_planner_3d PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  target_link_libraries(test_voxel_planner_3d Eigen3::Eigen ${OpenCV_LIBS})
 endif()
 
 ament_package()

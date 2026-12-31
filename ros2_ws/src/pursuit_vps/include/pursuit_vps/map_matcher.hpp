@@ -82,7 +82,7 @@ inline RectifiedPatch rectify_nadir_frame(
     int max_patch_px = 160)
 {
     RectifiedPatch out;
-    if (bgr.empty() || fx <= 0.0 || fy <= 0.0 || alt_m < 10.0 || m_per_px <= 0.0) {
+    if (bgr.empty() || fx <= 0.0 || fy <= 0.0 || alt_m < 2.0 || m_per_px <= 0.0) {
         return out;
     }
 

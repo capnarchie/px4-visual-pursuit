@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sdf version="1.9">
+  <model name="x500_valley">
+    <include merge="true">
+      <uri>x500</uri>
+    </include>
+    <enable_wind>true</enable_wind>
+
+    <!-- Forward RGB + separate Depth cameras on the exact same optical mount.
+         Separate sensors avoid Gazebo Harmonic Ogre2 headless rgbd_camera black-RGB bug. -->
+    <link name="rgbd_cam_link">
+      <pose relative_to="base_link">.14 0 .20 0 0 0</pose>
+      <inertial>
+        <mass>0.03</mass>
+        <inertia>
+          <ixx>0.00001</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>0.00001</iyy><iyz>0</iyz><izz>0.00001</izz>
+        </inertia>
+      </inertial>
+      <gravity>false</gravity>
+      <sensor name="valley_rgb_cam" type="camera">
+        <pose>0 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>1.5708</horizontal_fov>
+          <image>
+            <width>480</width>
+            <height>360</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.2</near>
+            <far>400.0</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+        <visualize>false</visualize>
+        <topic>valley_rgb</topic>
+      </sensor>
+      <sensor name="valley_depth_cam" type="depth_camera">
+        <pose>0 0 0 0 0.08 0</pose>
+        <camera>
+          <horizontal_fov>1.5708</horizontal_fov>
+          <image>
+            <width>320</width>
+            <height>240</height>
+            <format>R_FLOAT32</format>
+          </image>
+          <clip>
+            <near>0.35</near>
+            <far>42.0</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>15</update_rate>
+        <visualize>false</visualize>
+        <topic>valley_depth</topic>
+      </sensor>
+    </link>
+    <joint name="RgbdCameraJoint" type="fixed">
+      <parent>base_link</parent>
+      <child>rgbd_cam_link</child>
+    </joint>
+
+    <!-- Downward nadir camera (5 Hz, 105 deg HFOV) for live Zero-GPS SAT-NCC map-matching -->
+    <link name="down_cam_link">
+      <pose relative_to="base_link">0 0 -0.05 0 1.5708 0</pose>
+      <inertial>
+        <mass>0.01</mass>
+        <inertia>
+          <ixx>0.000005</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>0.000005</iyy><iyz>0</iyz><izz>0.000005</izz>
+        </inertia>
+      </inertial>
+      <gravity>false</gravity>
+      <sensor name="valley_down_imager" type="camera">
+        <pose>0 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>1.8326</horizontal_fov>
+          <image>
+            <width>320</width>
+            <height>240</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.2</near>
+            <far>250.0</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>5</update_rate>
+        <visualize>false</visualize>
+        <topic>valley_down</topic>
+      </sensor>
+    </link>
+    <joint name="DownCameraJoint" type="fixed">
+      <parent>base_link</parent>
+      <child>down_cam_link</child>
+    </joint>
+
+    <!-- 3rd-person cinematic chase camera -->
+    <link name="chase_cam_link">
+      <pose relative_to="base_link">-3.6 0 1.45 0 0.22 0</pose>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia>
+          <ixx>0.000001</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>0.000001</iyy><iyz>0</iyz><izz>0.000001</izz>
+        </inertia>
+      </inertial>
+      <gravity>false</gravity>
+      <sensor name="chase_imager" type="camera">
+        <pose>0 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>1.52</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>360</height>
+          </image>
+          <clip>
+            <near>0.2</near>
+            <far>500</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+        <visualize>false</visualize>
+        <topic>chase_camera</topic>
+      </sensor>
+    </link>
+    <joint name="ChaseCameraJoint" type="fixed">
+      <parent>base_link</parent>
+      <child>chase_cam_link</child>
+    </joint>
+
+    <!-- Evaluation-only ground-truth pose publisher -->
+    <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+      <publish_link_pose>false</publish_link_pose>
+      <publish_nested_model_pose>false</publish_nested_model_pose>
+      <publish_model_pose>true</publish_model_pose>
+      <use_pose_vector_msg>false</use_pose_vector_msg>
+      <update_frequency>60</update_frequency>
+      <topic>/drone/gt_pose</topic>
+    </plugin>
+  </model>
+</sdf>

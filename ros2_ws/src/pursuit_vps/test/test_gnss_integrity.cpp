@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "pursuit_vps/gnss_integrity_monitor.hpp"
+#include "pursuit_vps/vps_nav_filter.hpp"
 
 namespace {
 
@@ -70,6 +71,42 @@ TEST(GnssIntegrityTest, LatchPreventsReturnToSpoofedGnss)
     const auto st = mon.update(5.0, 50.0, 0.0, 50.0, 0.0, true, true, 0.1);
     EXPECT_TRUE(st.spoof_detected);
     EXPECT_EQ(st.active_source, pursuit_vps::NavSource::VISUAL_VPS);
+}
+
+TEST(VpsNavFilterTest, DriftFusionAndOutlierRejection)
+{
+    pursuit_vps::VpsNavFilter filt;
+    EXPECT_FALSE(filt.initialized());
+    filt.sync_gnss(10.0, 20.0);
+    EXPECT_TRUE(filt.initialized());
+
+    // Predict 50s in GPS-denied flight with zero true motion -> accumulates inertial drift
+    for (int i = 0; i < 500; ++i) {
+        filt.predict(0.0, 0.0, 0.1, true);
+    }
+    EXPECT_NEAR(filt.x(), 10.90, 0.05);
+    EXPECT_NEAR(filt.y(), 19.40, 0.05);
+    EXPECT_GT(filt.sigma_m(), 3.0);
+
+    // Reject low-confidence fix, low-PSR fix, and >gate outlier jump
+    EXPECT_FALSE(filt.update_vps(10.0, 20.0, 0.45, 4.0));
+    EXPECT_FALSE(filt.update_vps(10.0, 20.0, 0.80, 2.0));
+    EXPECT_FALSE(filt.update_vps(50.0, 20.0, 0.90, 5.0));
+    EXPECT_NEAR(filt.x(), 10.90, 0.05);
+
+    // 12 consistent high-confidence SAT-NCC fixes: first seeds confirmation, next 11 pull error cleanly down
+    EXPECT_FALSE(filt.update_vps(10.0, 20.0, 0.85, 4.5));
+    for (int i = 0; i < 11; ++i) {
+        EXPECT_TRUE(filt.update_vps(10.0, 20.0, 0.85, 4.5));
+    }
+    EXPECT_LT((filt.pos() - Eigen::Vector2d(10.0, 20.0)).norm(), 0.3);
+    EXPECT_LT(filt.sigma_m(), 2.5);
+
+    // Exact odometry-increment prediction check
+    filt.sync_gnss(0.0, 0.0);
+    filt.predict_delta(2.0, -1.0, 0.5, true);
+    EXPECT_NEAR(filt.x(), 2.0075, 0.01);
+    EXPECT_NEAR(filt.y(), -1.0050, 0.01);
 }
 
 }  // namespace

@@ -47,15 +47,19 @@ FEED_TOPICS: Dict[str, str] = {
     "tracker": "/tracker/debug_image",
     "noe": "/noe/debug_image",
     "vps": "/vps/debug_image",
+    "depth": "/valley/debug_depth",
+    "vmap": "/valley/debug_map",
     "chase": "/chase_camera/image_raw",
     "fpv": "/camera/image_raw",
     "uav1": "/uav1/tracker/debug_image",
     "uav2": "/uav2/tracker/debug_image",
 }
 
-FEED_PRIORITY = ["noe", "tracker", "vps", "uav1", "uav2", "chase", "fpv"]
+FEED_PRIORITY = ["vmap", "depth", "noe", "tracker", "vps", "uav1", "uav2", "chase", "fpv"]
 
 MISSION_COMMANDS: Dict[str, str] = {
+    "v7_valley": "ros2 launch pursuit_bringup valley_mission.launch.py depth_source:=rgbd",
+    "v7_valley_mono": "ros2 launch pursuit_bringup valley_mission.launch.py depth_source:=mono_openvino",
     "v2_kehra": "ros2 launch pursuit_bringup mission_kehra.launch.py",
     "v3_cuav": "ros2 launch pursuit_bringup cuav_intercept.launch.py",
     "v4_swarm": "ros2 launch pursuit_bringup cuav_swarm.launch.py",
@@ -191,6 +195,8 @@ class TelemetryStore:
 
     def _detect_mode_locked(self, now: float) -> str:
         fresh = lambda k: (now - self.topic_ts.get(k, 0.0)) < 3.0
+        if fresh("valley_state") or fresh("feed:vmap") or fresh("feed:depth"):
+            return "v7.0-VALLEY"
         if fresh("noe_state") or fresh("feed:noe"):
             return "v5.0-NOE"
         if fresh("swarm_status") or fresh("feed:uav1") or fresh("feed:uav2"):
@@ -206,6 +212,8 @@ class TelemetryStore:
         return "STANDBY"
 
     def _pick_state_locked(self, mode: str) -> str:
+        if mode == "v7.0-VALLEY":
+            return self.state_text.get("valley", "VALLEY_3D_PLAN")
         if mode == "v5.0-NOE":
             return self.state_text.get("noe", "ACTIVE")
         if mode == "v4.0-SWARM":
@@ -516,6 +524,7 @@ class RosBridge:
                     touch(topic_key)
                 return _cb
 
+            node.create_subscription(String, "/valley/state", make_state_cb("valley", "valley_state"), 10)
             node.create_subscription(String, "/mission/state", make_state_cb("mission", "mission_state"), 10)
             node.create_subscription(String, "/guidance/state", make_state_cb("guidance", "guidance_state"), 10)
             node.create_subscription(String, "/noe/state", make_state_cb("noe", "noe_state"), 10)

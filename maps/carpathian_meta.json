@@ -1,0 +1,28 @@
+{
+  "region_name": "Carpathian Chornohora/Prut Gorge",
+  "origin_lat": 48.168,
+  "origin_lon": 24.525,
+  "source_dem": "AWS Terrarium z=13",
+  "raw_elev_min_m": 1300.4,
+  "raw_elev_max_m": 1416.3,
+  "raw_relief_m": 116.0,
+  "sim_z_min_m": 0.0,
+  "sim_z_max_m": 141.4,
+  "sim_relief_m": 141.4,
+  "x_min": -40.0,
+  "x_max": 440.0,
+  "y_min": -180.0,
+  "y_max": 180.0,
+  "width_m": 480.0,
+  "height_m": 360.0,
+  "width_px": 2048,
+  "height_px": 1536,
+  "m_per_px": 0.234375,
+  "dem_nx": 121,
+  "dem_ny": 91,
+  "goal_enu_m": [
+    292.0,
+    -6.0
+  ],
+  "ground_texture": "slope_pbr_hillshaded"
+}

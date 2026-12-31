@@ -1,0 +1,6 @@
+newmtl ground
+Ka 0.38 0.38 0.38
+Kd 0.92 0.92 0.92
+Ks 0.08 0.08 0.08
+Ns 10.0
+map_Kd valley_ground.png
