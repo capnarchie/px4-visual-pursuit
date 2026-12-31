@@ -3,6 +3,7 @@
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <std_msgs/msg/float32_multi_array.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <cv_bridge/cv_bridge.hpp>
 
@@ -37,6 +38,12 @@ public:
         this->declare_parameter<double>("search_radius_m", 140.0);
         this->declare_parameter<double>("max_innovation_m", 80.0);
         this->declare_parameter<std::string>("route_csv_path", "");
+        this->declare_parameter<bool>("start_in_optflow", false);
+        this->declare_parameter<double>("gt_origin_e", 0.0);
+        this->declare_parameter<double>("gt_origin_n", 0.0);
+        has_sat_lock_ = this->get_parameter("start_in_optflow").as_bool();
+        gt_origin_e_ = this->get_parameter("gt_origin_e").as_double();
+        gt_origin_n_ = this->get_parameter("gt_origin_n").as_double();
 
         const std::string route_csv = this->get_parameter("route_csv_path").as_string();
         if (!route_csv.empty()) {
@@ -83,6 +90,7 @@ public:
         pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("/vps/pose", 10);
         status_pub_ = this->create_publisher<std_msgs::msg::String>("/vps/status", 10);
         debug_pub_ = this->create_publisher<sensor_msgs::msg::Image>("/vps/debug_image", 10);
+        metrics_pub_ = this->create_publisher<std_msgs::msg::Float32MultiArray>("/vps/metrics", 10);
 
         cam_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
             "/down_camera/camera_info", rclcpp::QoS(5).reliable(),
@@ -102,8 +110,8 @@ public:
         gt_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
             "/drone/ground_truth/pose", 10,
             [this](const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
-                gt_e_ = msg->pose.position.x;
-                gt_n_ = msg->pose.position.y;
+                gt_e_ = msg->pose.position.x - gt_origin_e_;
+                gt_n_ = msg->pose.position.y - gt_origin_n_;
                 gt_alt_ = msg->pose.position.z;
                 has_gt_ = true;
                 if (gt_trail_.empty() ||
@@ -207,8 +215,10 @@ private:
             R_enu_flu_ * R_flu_down * pursuit_vps::R_cam_opt();
 
         bool flow_ok = false;
+        last_flow_pts0_.clear();
+        last_flow_pts1_.clear();
         if (has_prev_flow_ && !prev_flow_gray_.empty() &&
-            alt_m_ >= 10.0 && prev_alt_m_ >= 10.0 && fx_ > 0.0 && fy_ > 0.0) {
+            alt_m_ >= 2.0 && prev_alt_m_ >= 2.0 && fx_ > 0.0 && fy_ > 0.0) {
             std::vector<cv::Point2f> pts0, pts1;
             cv::goodFeaturesToTrack(prev_flow_gray_, pts0, 80, 0.025, 10);
             if (pts0.size() >= 6) {
@@ -222,6 +232,8 @@ private:
                     if (!status[i]) {
                         continue;
                     }
+                    last_flow_pts0_.push_back(pts0[i]);
+                    last_flow_pts1_.push_back(pts1[i]);
                     const Eigen::Vector3d ray0_opt(
                         (pts0[i].x - cx_) / fx_, (pts0[i].y - cy_) / fy_, 1.0);
                     const Eigen::Vector3d ray1_opt(
@@ -374,6 +386,9 @@ private:
                 last_corr_ = mr.corr;
                 last_psr_ = mr.psr;
                 last_inliers_ = mr.inliers;
+                if (!mr.corr_heatmap.empty()) {
+                    last_heatmap_ = mr.corr_heatmap.clone();
+                }
 
                 if (mr.ok) {
                     const Eigen::Vector2d patch_enu =
@@ -405,14 +420,27 @@ private:
                 publish_ev_pose(est_e_, est_n_, 6.0f);
             }
         } else if (has_sat_lock_) {
-            // Regime 3: 3D ground-plane derotated LK optical flow (>=10m) with inertial fallback (<10m)
-            const bool flow_ok = propagate_optical_flow(bgr, 2.5);
-            if (!flow_ok && dt_pred > 0.0 && dt_pred < 1.0) {
-                est_e_ += ekf_ve_ * dt_pred;
-                est_n_ += ekf_vn_ * dt_pred;
+            // Regime 3: 3D ground-plane derotated LK optical flow down to 2m (NO velocity feedback runaway)
+            const double max_step = std::max(1.5, alt_m_ * 0.25);
+            const bool flow_ok = propagate_optical_flow(bgr, max_step);
+            if (flow_ok) {
+                mode_ = "OPTFLOW";
+                publish_ev_pose(est_e_, est_n_, 1.5f);
+            } else if (alt_m_ >= 10.0) {
+                if (dt_pred > 0.0 && dt_pred < 1.0) {
+                    est_e_ += ekf_ve_ * dt_pred;
+                    est_n_ += ekf_vn_ * dt_pred;
+                }
+                mode_ = "DR-IMU";
+                publish_ev_pose(est_e_, est_n_, 4.0f);
+            } else {
+                // Below 10m without flow lock: publish anchor only on ground (<2m) so PX4 arms cleanly;
+                // once airborne, do NOT publish a frozen EV pose that fights velocity commands.
+                mode_ = "OPTFLOW-HOLD";
+                if (alt_m_ < 2.0) {
+                    publish_ev_pose(est_e_, est_n_, 1.5f);
+                }
             }
-            mode_ = flow_ok ? "OPTFLOW" : "DR-IMU";
-            publish_ev_pose(est_e_, est_n_, flow_ok ? 2.0f : 4.0f);
         } else {
             // Regime 1: ANCHOR handles EV pose cleanly during initial vertical climb
             has_prev_flow_ = false;
@@ -436,6 +464,18 @@ private:
         status_pub_->publish(st);
 
         const double err_m = has_gt_ ? std::hypot(est_e_ - gt_e_, est_n_ - gt_n_) : -1.0;
+
+        std_msgs::msg::Float32MultiArray met;
+        met.data = {
+            static_cast<float>(err_m),
+            static_cast<float>(last_corr_),
+            static_cast<float>(last_psr_),
+            static_cast<float>(lat_ms),
+            static_cast<float>(alt_m_),
+            static_cast<float>(yaw_bias_rad_ * 180.0 / M_PI),
+        };
+        metrics_pub_->publish(met);
+
         const auto now = this->now();
         if ((now - last_log_time_).seconds() >= 2.0) {
             last_log_time_ = now;
@@ -468,18 +508,42 @@ private:
         }
         cv::Mat left = left_vis.clone();
 
-        // Compact 120x120 North-Up rectified patch inset in bottom-right of left panel
+        // During low-altitude optical flow, draw live green LK motion vectors (scaled 4x)
+        if (alt_m_ < this->get_parameter("min_sat_alt").as_double() && !last_flow_pts0_.empty()) {
+            for (std::size_t i = 0; i < last_flow_pts0_.size(); i += 2) {
+                const cv::Point2f p0 = last_flow_pts0_[i];
+                const cv::Point2f p1 = last_flow_pts1_[i];
+                const cv::Point2f tip = p0 + (p1 - p0) * 4.0f;
+                cv::arrowedLine(left, p0, tip, cv::Scalar(80, 255, 110), 1, cv::LINE_AA, 0, 0.35);
+            }
+        }
+
+        // Compact 110x110 North-Up rectified patch inset in bottom-right of left panel
         if (!inset_patch.empty()) {
+            const int sz = 110;
             cv::Mat inset;
-            cv::resize(inset_patch, inset, cv::Size(120, 120), 0, 0, cv::INTER_LINEAR);
-            const int ix = 640 - 120 - 10;
-            const int iy = 448 - 120 - 10;
-            inset.copyTo(left(cv::Rect(ix, iy, 120, 120)));
+            cv::resize(inset_patch, inset, cv::Size(sz, sz), 0, 0, cv::INTER_LINEAR);
+            const int ix = 640 - sz - 10;
+            const int iy = 448 - sz - 10;
+            inset.copyTo(left(cv::Rect(ix, iy, sz, sz)));
             cv::rectangle(left, cv::Point(ix - 1, iy - 1),
-                cv::Point(ix + 120, iy + 120),
+                cv::Point(ix + sz, iy + sz),
                 last_match_ok_ ? cv::Scalar(80, 245, 110) : cv::Scalar(245, 235, 30), 2);
-            cv::putText(left, "NORTH-UP", cv::Point(ix + 6, iy - 6),
+            cv::putText(left, "NORTH-UP", cv::Point(ix + 12, iy - 6),
                 cv::FONT_HERSHEY_SIMPLEX, 0.40, cv::Scalar(230, 240, 250), 1, cv::LINE_AA);
+
+            // Glowing NCC correlation peak heatmap in bottom-left of left panel
+            if (!last_heatmap_.empty()) {
+                cv::Mat hm;
+                cv::resize(last_heatmap_, hm, cv::Size(sz, sz), 0, 0, cv::INTER_LINEAR);
+                const int hx = 10;
+                const int hy = 448 - sz - 10;
+                hm.copyTo(left(cv::Rect(hx, hy, sz, sz)));
+                cv::rectangle(left, cv::Point(hx - 1, hy - 1),
+                    cv::Point(hx + sz, hy + sz), cv::Scalar(255, 165, 60), 2);
+                cv::putText(left, "NCC PEAK", cv::Point(hx + 16, hy - 6),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.40, cv::Scalar(255, 220, 140), 1, cv::LINE_AA);
+            }
         }
 
         cv::rectangle(left, cv::Point(0, 0), cv::Point(640, 34), cv::Scalar(16, 18, 22), -1);
@@ -580,7 +644,8 @@ private:
     }
 
     pursuit_vps::MapGeoConfig geo_;
-    cv::Mat ref_bgr_, ref_gray_, overview_base_, prev_flow_gray_;
+    cv::Mat ref_bgr_, ref_gray_, overview_base_, prev_flow_gray_, last_heatmap_;
+    std::vector<cv::Point2f> last_flow_pts0_, last_flow_pts1_;
 
     double fx_ = 365.4, fy_ = 365.4, cx_ = 320.0, cy_ = 240.0;  // HFOV 1.45 rad at 640 px
     double target_e_ = -1498.77, target_n_ = 1424.89;
@@ -596,6 +661,7 @@ private:
     bool has_last_pred_ = false;
     rclcpp::Time last_pred_time_;
     double est_e_ = 0.0, est_n_ = 0.0;
+    double gt_origin_e_ = 0.0, gt_origin_n_ = 0.0;
     double gt_e_ = 0.0, gt_n_ = 0.0, gt_alt_ = 0.0;
     double last_corr_ = 0.0, last_psr_ = 0.0, last_lat_ms_ = 0.0;
     double yaw_bias_rad_ = 0.0;
@@ -616,6 +682,7 @@ private:
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr debug_pub_;
+    rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr metrics_pub_;
     rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
     rclcpp::Subscription<VehicleOdometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr gt_sub_;

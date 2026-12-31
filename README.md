@@ -1,21 +1,23 @@
-# PX4 Visual Pursuit: Autonomous Monocular Target Tracking (v1.0)
+# PX4 Visual Pursuit: Zero-GPS Navigation & Autonomous Terminal Intercept (v2.1)
 
 [![CI](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml/badge.svg)](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml)
 
-Camera-only detect–track–localize–pursue pipeline for a simulated quadrotor running in real time on a laptop CPU (C++, ROS 2 Kilted, OpenVINO, Eigen, PX4 SITL, Gazebo Harmonic).
+End-to-end **GPS-denied** satellite map-matching and **fixed-camera FPV visual terminal intercept** running in real time on a laptop CPU (C++, ROS 2 Kilted, OpenVINO INT8, OpenCV CSRT, Eigen, PX4 SITL, Gazebo Harmonic).
 
 ---
 
-## Live Split-Screen Demo (v1.0)
+## Live Uncut Demo (v2.1 — 3×2 1080p Mission Control Wall)
+
+![v2.1 Zero-GPS 6.11 km Flight to Aerial Lock and Direct-Hit Dive](docs/media/v2_kehra_demo.gif)
+
+*One single seamless shot — **zero GPS, zero gimbal, zero scene cuts**: climbs over 3D OSM buildings/trees in Kehra, Estonia → flies 6.11 km along real roads via satellite NCC map-matching (`0.48 m` cruise error) → acquires the moving red hatchback high in the air at `24.7 m` → executes a steep pure-visual optical-homing dive directly into the target (`IMPACT!`).*
+
+<details>
+<summary>Compare with v1.0 Visual Pursuit & v0 Baseline</summary>
 
 ![v1.0 Autonomous Visual Pursuit Split-Screen Demo](docs/media/v1_demo.gif)
 
-**[▶ Watch full 61 s HD split-screen video (`v1_demo.mp4`, 5.2 MB)](docs/media/v1_demo.mp4)**
-
-*Left: live onboard camera with OpenVINO YOLO11n FP32 detections, 8-state Eigen SORT track lock, FSM state, altitude, and latency HUD. Right: auto-following top-down ENU EKF radar showing bearing ray, 95% covariance ellipse, ground-truth car, and rolling path trails.*
-
-<details>
-<summary>Compare with Week 3 Baseline (v0 HSV + IBVS)</summary>
+**[▶ Watch v1.0 61 s HD split-screen video (`v1_demo.mp4`, 5.2 MB)](docs/media/v1_demo.mp4)**
 
 ![Week 3 Baseline Pursuit](docs/media/v0_pursuit.gif)
 
@@ -23,52 +25,106 @@ Camera-only detect–track–localize–pursue pipeline for a simulated quadroto
 
 ---
 
-## System Architecture
+## System Architecture (v2.1)
 
 ```text
-[ Gazebo Harmonic: Fuel Arena + Moving Car + Distractors + Camera ]
-                              │  /camera/image_raw (640x480 @ 25–30 Hz)
-                              ▼
-             [ pursuit_detector: OpenVINO YOLO11n FP32 ]
-             (latest-frame buffer + custom greedy NMS)
-                              │  /detector/detections
-                              ▼
-             [ pursuit_tracker: 8-state Eigen SORT ]
-             (Kalman + IoU/distance assoc + class/area lock)
-                              │  /tracker/target
-              ┌───────────────┴───────────────┐
-              ▼                               │
-  [ pursuit_localizer: 4-state ENU EKF ]      │
-  (ground-contact ray-plane + TF2 + RViz2)    │
-              │  /localizer/target_odom       │
-              ▼                               ▼
-      [ pursuit_guidance: 6-state FSM + PN / IBVS ]
-      (range filter, deadband, asymmetric accel, delay hook)
-                              │  /fmu/in/trajectory_setpoint
-                              ▼
-                 [ PX4 Autopilot SITL ]
+[ Gazebo Harmonic: 6.4×4.8 km Kehra→Salumetsa + 220 3D OSM Buildings + 143 Trees ]
+          │ /down_camera (640×480 @ 10 Hz)            │ /camera (105° FOV, 640×480 @ 60 Hz)
+          ▼                                           ▼
+[ pursuit_vps: SAT-NCC + OPTFLOW ]       [ pursuit_detector: OpenVINO INT8 YOLO11s ]
+(yaw-bias recovery, NCC heatmap,         (NNCF MIXED, idle during transit, throttled
+ EV pose -> PX4 EKF2, GPS_CTRL=0)         to 2 Hz once CSRT locks)
+          │ /mission/state & /handoff                 │ /detector/detections
+          ▼                                           ▼
+[ pursuit_vps: mission_node ]            [ pursuit_tracker: SORT+CMC → 60 Hz CSRT ]
+(18-wp OSRM road route, hands off        (background optical-flow CMC, HSV drift guard,
+ on aerial lock @ alt <= 30 m)            1-frame Re-ID, native click-to-lock HUD)
+          │                                           │ /tracker/target & /csrt_locked
+          │                          ┌────────────────┴────────────────┐
+          │                          ▼                                 │
+          │              [ pursuit_localizer: 4-state ENU EKF ]        │
+          │              (ground-contact ray-plane + TF2 + RViz2)      │
+          │                          │ /localizer/target_odom          │
+          ▼                          ▼                                 ▼
+      [ pursuit_guidance: 8-state FSM (TAKEOFF/SEARCH/ACQUIRE/TRACK/PURSUE/LOST/DIVE/IMPACT) ]
+      (PN standoff pursuit + pure-visual body-frame optical-homing DIVE, immune to VPS drift)
+                                     │ /fmu/in/trajectory_setpoint
+                                     ▼
+                           [ PX4 Autopilot SITL ]
 ```
 
 ---
 
 ## Headline Metrics (Ryzen 5 4500U, CPU-Only)
 
-| Stage | Metric | Result |
+| Subsystem | Metric | Result |
 |---|---|---|
-| Detection (`yolo11s` FP32 `416×416`, default) | Live SITL latency (`conf=0.45`) | **~51 ms p50** (18.9 FPS closed-loop; `yolo11n`: 21.0/34.0 ms on bag) |
-| Tracking (`pursuit_tracker` SORT) | Unit tests (`colcon test`) | **8 / 8 passing** *(incl. motion-gated re-lock)* |
-| Localization (`pursuit_localizer` EKF) | Unit tests (`colcon test`) | **3 / 3 passing** |
-| Localization (bbox bottom-center) | Live error on moving car | **0.16 – 1.50 m** *(see `docs/06` & `07`)* |
-| Guidance (PN vs IBVS, 6 trials) | Success / Crashes | **100.0% / 0 crashes** *(both modes)* |
+| **Zero-GPS VPS (`SAT-NCC`)** | 6.11 km Kehra → Salumetsa cruise | **0.48 m** cruise err (`1.51 m` mean across 18/18 wps, `0.86–0.96` corr, `2.9 ms` latency) |
+| **OpenVINO INT8 `yolo11s`** | `416×416` NNCF MIXED (72 Gazebo frames) | **19.5 ms p50 / 21.1 ms p95** (`1.45×` p50 / `2.07×` p95 vs FP32, 72/72 recall) |
+| **Tracker (`pursuit_tracker`)** | Unit tests (`colcon test`) | **19 / 19 passing** *(SORT + CMC + CSRT + HSV Re-ID)* |
+| **CPU Offload During Lock** | YOLO throttle via `/tracker/csrt_locked` | **~11 FPS → 2.0 FPS** while CSRT runs independently at up to 60 Hz |
+| **Seamless Aerial Intercept** | Full uncut 6.11 km mission | **`24.7 m` aerial lock → direct-hit `IMPACT!`** (`0` drops, `0` ID switches) |
+| **Localization (`pursuit_localizer`)** | Unit tests (`colcon test`) | **3 / 3 passing** (`0.16–1.50 m` live error on moving car) |
+| **Guidance (v1.0 PN vs IBVS)** | 6 arena trials (`4.5 m` alt) | **100.0% success / 0 crashes** *(both modes)* |
 
-### PN vs IBVS Benchmark (`evasive`, `figure8` @ `1.5–1.8 m/s`, `4.5 m` alt)
+---
+
+## Quick Start
+
+### Build Workspace
+```bash
+cd ros2_ws
+source /opt/ros/kilted/setup.bash
+colcon build --symlink-install
+source install/setup.bash
+```
+
+### Run v2.1 Zero-GPS Mission (Full 6.11 km → Aerial Lock → Dive)
+```bash
+source /opt/ros/kilted/setup.bash && source ros2_ws/install/setup.bash
+ros2 launch pursuit_bringup mission_kehra.launch.py mission_range:=full
+```
+**Native 60 FPS HUD Controls:**
+- **Left-click** any vehicle to lock / switch targets manually (snaps to nearest YOLO box or creates a CSRT patch).
+- **Right-click / `C`** to clear lock & abort dive.
+- **`D` / `Space`** to engage or abort **Terminal Intercept Dive (`DIVE → IMPACT`)**, and press again to reset.
+
+*(Pass `viewer:=rqt` to fall back to Python `rqt_image_view`.)*
+
+### Fast 35 s Terminal Pursuit & Dive Test (No 6 km Transit)
+```bash
+ros2 launch pursuit_bringup mission_kehra.launch.py mission_range:=pursuit_only rqt:=true
+```
+
+### Record Zero-Rosbag 3×2 1080p Mission Control MP4 + GIF
+```bash
+# Terminal 1 (headless for maximum FPS)
+ros2 launch pursuit_bringup mission_kehra.launch.py mission_range:=full headless:=true rqt:=false
+
+# Terminal 2 (streams straight to H.264 MP4, auto-triggers dive)
+python3 tools/record_mission_control.py docs/media/v2_kehra_demo.mp4 \
+  --gif docs/media/v2_kehra_demo.gif --fps 20 --auto-dive-after-s 1.0 --post-handoff-s 22
+```
+
+### Run v1.0 Fuel Arena Stack & Clean Shutdown
+```bash
+# v1.0 arena pursuit (PN default, or guidance_mode:=ibvs)
+ros2 launch pursuit_bringup pursuit.launch.py pattern:=figure8 speed:=1.5
+
+# Clean shutdown
+./stop_sim.sh
+```
+
+---
+
+## v1.0 Arena Benchmarks
+
+### PN vs IBVS (`evasive`, `figure8` @ `1.5–1.8 m/s`, `4.5 m` alt)
 
 | Mode | Delay (ms) | Trials | Success Rate | Mean Active % | Mean EKF Err (m) | Avg Lost Events | Crashes |
 |---|---|---|---|---|---|---|---|
 | `pn` (tuned) | 0 | 3 | **100.0%** | **90.9%** | 3.90 | 1.00 | 0 |
 | `ibvs` | 0 | 3 | **100.0%** | 87.9% | **3.37** | **0.67** | 0 |
-
-*Before Option A tuning (`nav_gain=3.5`, `max_lat_vel=1.2`, `1.0×` feedforward, `4.0 m` alt), PN scored 60.0% success / 62.1% active / 6.80 lost / 1 crash over 5 trials. Reducing lateral roll aggression, adding yaw-rate lead, and raising altitude to `4.5 m` raised PN to **100.0% success / 90.9% active / 0 crashes**.*
 
 ![PN vs IBVS Benchmark](docs/media/monte_carlo_pn_vs_ibvs.png)
 
@@ -86,60 +142,6 @@ Camera-only detect–track–localize–pursue pipeline for a simulated quadroto
 | `ibvs` | 200 | 1 | 100.0% | **100.0%** | 1.59 | 1.00 | 0 |
 
 ![Latency Sweep](docs/media/latency_sweep.png)
-
----
-
-## Quick Start
-
-### Build Workspace
-```bash
-cd ros2_ws
-source /opt/ros/kilted/setup.bash
-colcon build --symlink-install
-source install/setup.bash
-```
-
-### Run Full Autonomous Stack (Single Command)
-```bash
-source /opt/ros/kilted/setup.bash && source ros2_ws/install/setup.bash
-ros2 launch pursuit_bringup pursuit.launch.py pattern:=figure8 speed:=1.5
-
-# Live A/B switch: PN (default) vs IBVS
-ros2 launch pursuit_bringup pursuit.launch.py guidance_mode:=ibvs pattern:=figure8 speed:=1.5
-
-# Inject artificial perception latency (ms) for robustness testing
-ros2 launch pursuit_bringup pursuit.launch.py guidance_mode:=pn delay_ms:=100 pattern:=figure8 speed:=1.5
-```
-
-### Live Telemetry & RViz2 Radar
-```bash
-# Watch 6-state FSM transitions (TAKEOFF / SEARCH / ACQUIRE / TRACK / PURSUE / LOST)
-source /opt/ros/kilted/setup.bash && ros2 topic echo /guidance/state --field data
-
-# Open top-down auto-following radar
-source /opt/ros/kilted/setup.bash && ros2 run rviz2 rviz2 -d ros2_ws/src/pursuit_localizer/rviz/localizer.rviz
-```
-
-### Reproduce Benchmarks & Split-Screen Video
-```bash
-# PN vs IBVS Monte Carlo
-python3 tools/monte_carlo.py --trials 3 --modes pn ibvs \
-  --patterns figure8 circle evasive --speeds 1.5 1.8 --duration 40 \
-  --out docs/results/monte_carlo.csv
-
-# Artificial latency sweep (0 / 50 / 100 / 200 ms)
-python3 tools/monte_carlo.py --trials 1 --modes pn ibvs --delays 0 50 100 200 \
-  --patterns figure8 --speeds 1.5 --duration 38 \
-  --out docs/results/latency_sweep.csv
-
-# Render split-screen MP4 + GIF from any recorded MCAP rosbag
-python3 tools/make_demo_video.py /tmp/bag_v1_demo docs/media/v1_demo.mp4 --gif docs/media/v1_demo.gif
-```
-
-### Clean Shutdown
-```bash
-./stop_sim.sh
-```
 
 ---
 

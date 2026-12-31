@@ -1,6 +1,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float32.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <vision_msgs/msg/detection2_d.hpp>
 #include <vision_msgs/msg/detection2_d_array.hpp>
 #include <cv_bridge/cv_bridge.hpp>
@@ -74,6 +76,8 @@ public:
         this->declare_parameter<double>("iou_threshold", 0.45);
         this->declare_parameter<bool>("publish_debug", true);
         this->declare_parameter<int>("num_threads", 3);
+        this->declare_parameter<bool>("idle_during_transit", false);
+        this->declare_parameter<double>("csrt_locked_hz", 2.0);
 
         const std::string model_path = this->get_parameter("model_path").as_string();
         const int num_threads = static_cast<int>(this->get_parameter("num_threads").as_int());
@@ -115,6 +119,20 @@ public:
         image_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
             "/camera/image_raw", rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
             std::bind(&YoloDetector::image_callback, this, std::placeholders::_1));
+        mission_sub_ = this->create_subscription<std_msgs::msg::String>(
+            "/mission/state", 10,
+            [this](const std_msgs::msg::String::SharedPtr msg) {
+                if (msg->data == "TAKEOFF_CLIMB" || msg->data == "GPS_DENIED_TRANSIT") {
+                    in_transit_.store(true, std::memory_order_relaxed);
+                } else {
+                    in_transit_.store(false, std::memory_order_relaxed);
+                }
+            });
+        csrt_lock_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/tracker/csrt_locked", 10,
+            [this](const std_msgs::msg::Bool::SharedPtr msg) {
+                csrt_locked_.store(msg->data, std::memory_order_relaxed);
+            });
 
         // Start dedicated inference thread so ROS executor stays responsive
         worker_thread_ = std::thread(&YoloDetector::inference_worker, this);
@@ -190,8 +208,25 @@ private:
                 this->get_parameter("iou_threshold").as_double());
             const bool publish_debug = this->get_parameter("publish_debug").as_bool();
 
+            if (this->get_parameter("idle_during_transit").as_bool() &&
+                in_transit_.load(std::memory_order_relaxed)) {
+                publish_results(msg->header, bgr, {}, publish_debug, 0.0f);
+                continue;
+            }
+
             using Clock = std::chrono::steady_clock;
+            if (csrt_locked_.load(std::memory_order_relaxed) && has_inferred_) {
+                const double locked_hz = std::max(
+                    0.5, this->get_parameter("csrt_locked_hz").as_double());
+                const double elapsed_s =
+                    std::chrono::duration<double>(Clock::now() - last_infer_tp_).count();
+                if (elapsed_s < (1.0 / locked_hz)) {
+                    continue;
+                }
+            }
             const auto t0 = Clock::now();
+            last_infer_tp_ = t0;
+            has_inferred_ = true;
 
             // 1. Preprocess (Exercise 1)
             const LetterboxInfo lb = preprocess(bgr);
@@ -561,6 +596,10 @@ private:
     sensor_msgs::msg::Image::ConstSharedPtr latest_msg_;
     bool has_new_frame_;
     std::atomic<bool> running_;
+    std::atomic<bool> in_transit_{false};
+    std::atomic<bool> csrt_locked_{false};
+    std::chrono::steady_clock::time_point last_infer_tp_{};
+    bool has_inferred_ = false;
     std::thread worker_thread_;
 
     // Latency history
@@ -570,6 +609,8 @@ private:
 
     // ROS 2 comms
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr mission_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr csrt_lock_sub_;
     rclcpp::Publisher<vision_msgs::msg::Detection2DArray>::SharedPtr detections_pub_;
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr debug_image_pub_;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr latency_pub_;

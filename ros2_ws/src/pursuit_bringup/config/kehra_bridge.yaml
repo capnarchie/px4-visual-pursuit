@@ -55,3 +55,10 @@
   ros_type_name: "geometry_msgs/msg/PoseStamped"
   gz_type_name: "gz.msgs.Pose"
   direction: GZ_TO_ROS
+
+# 9. 3rd-Person 3D Chase Camera Image (Gazebo -> ROS 2)
+- ros_topic_name: "/chase_camera/image_raw"
+  gz_topic_name: "/chase_camera"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS

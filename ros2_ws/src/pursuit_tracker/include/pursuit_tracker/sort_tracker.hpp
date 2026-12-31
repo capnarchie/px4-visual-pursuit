@@ -158,6 +158,50 @@ public:
         }
     }
 
+    // Feed a lower-trust visual patch-tracker observation without resetting YOLO miss tracking
+    void update_patch(const DetBox &det, float meas_noise)
+    {
+        MeasVec z;
+        z << det.cx, det.cy, det.w, det.h;
+
+        MeasMat R = MeasMat::Identity() * meas_noise;
+        const MeasVec y = z - H * x;
+        const MeasMat S = H * P * H.transpose() + R;
+        const Eigen::Matrix<float, 8, 4> K = P * H.transpose() * S.inverse();
+
+        x = x + K * y;
+        const StateMat I = StateMat::Identity();
+        P = (I - K * H) * P;
+
+        x(2) = std::max(4.0f, x(2));
+        x(3) = std::max(4.0f, x(3));
+    }
+
+    void apply_camera_motion(float a00, float a01, float tx, float a10, float a11, float ty)
+    {
+        const float raw_scale = std::hypot(a00, a10);
+        const float scale = std::clamp(raw_scale, 0.85f, 1.15f);
+
+        const float cx = x(0);
+        const float cy = x(1);
+        x(0) = a00 * cx + a01 * cy + tx;
+        x(1) = a10 * cx + a11 * cy + ty;
+
+        x(2) = std::max(4.0f, x(2) * scale);
+        x(3) = std::max(4.0f, x(3) * scale);
+
+        if (raw_scale > 1e-3f) {
+            const float r00 = a00 / raw_scale;
+            const float r01 = a01 / raw_scale;
+            const float r10 = a10 / raw_scale;
+            const float r11 = a11 / raw_scale;
+            const float vx = x(4);
+            const float vy = x(5);
+            x(4) = r00 * vx + r01 * vy;
+            x(5) = r10 * vx + r11 * vy;
+        }
+    }
+
     Box2f bbox() const
     {
         return Box2f{x(0) - x(2) * 0.5f, x(1) - x(3) * 0.5f, x(2), x(3)};
@@ -332,6 +376,24 @@ public:
 
     const std::vector<KalmanBoxTracker> &tracks() const { return tracks_; }
     int locked_id() const { return locked_id_; }
+
+    void apply_camera_motion(float a00, float a01, float tx, float a10, float a11, float ty)
+    {
+        for (auto &trk : tracks_) {
+            trk.apply_camera_motion(a00, a01, tx, a10, a11, ty);
+        }
+    }
+
+    bool update_track_by_id(int id, const DetBox &det, float meas_noise)
+    {
+        for (auto &trk : tracks_) {
+            if (trk.id == id) {
+                trk.update_patch(det, meas_noise);
+                return true;
+            }
+        }
+        return false;
+    }
 
     const KalmanBoxTracker *find_track(int id) const
     {

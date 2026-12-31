@@ -54,6 +54,8 @@ public:
         this->declare_parameter<double>("terminal_alt", 4.5);
         this->declare_parameter<double>("standoff_offset_m", 9.5);
         this->declare_parameter<std::string>("route_csv_path", "");
+        this->declare_parameter<bool>("pursuit_only", false);
+        this->declare_parameter<double>("pursuit_only_yaw_ned", -1.92);
 
         load_route();
 
@@ -77,6 +79,13 @@ public:
                 drone_n_ = msg->position[0];
                 alt_m_ = std::max(0.0, static_cast<double>(-msg->position[2]));
                 has_odom_ = true;
+            });
+
+        csrt_lock_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/tracker/csrt_locked",
+            rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local(),
+            [this](const std_msgs::msg::Bool::SharedPtr msg) {
+                csrt_locked_ = msg->data;
             });
 
         timer_ = this->create_wall_timer(50ms, std::bind(&MissionNode::loop, this));
@@ -194,8 +203,14 @@ private:
         const double rem_n = cur_wp.second - drone_n_;
         const double rem_dist = std::hypot(rem_e, rem_n);
 
-        // NED yaw facing final road leg during descent; hold steady initial yaw during climb & transit
-        const float yaw_ned_to_target = static_cast<float>(std::atan2(final_dir_e_, final_dir_n_));
+        // NED yaw facing final road leg during descent; smooth road-facing yaw during transit
+        const float yaw_ned_to_target = this->get_parameter("pursuit_only").as_bool()
+            ? static_cast<float>(this->get_parameter("pursuit_only_yaw_ned").as_double())
+            : static_cast<float>(std::atan2(final_dir_e_, final_dir_n_));
+        const float yaw_ned_leg = (rem_dist > 15.0)
+            ? static_cast<float>(std::atan2(rem_e, rem_n))
+            : last_leg_yaw_;
+        last_leg_yaw_ = yaw_ned_leg;
 
         // Heartbeat + throttled arming (every 0.5s once streaming setpoints)
         if (setpoint_counter_ >= 10 && has_odom_ && (setpoint_counter_ % 10 == 0)) {
@@ -218,17 +233,30 @@ private:
         sp.timestamp = ocm.timestamp;
 
         switch (state_) {
-            case MissionState::TAKEOFF_CLIMB:
+            case MissionState::TAKEOFF_CLIMB: {
                 ocm.position = true;
+                if (this->get_parameter("pursuit_only").as_bool()) {
+                    sp.yaw = yaw_ned_to_target;
+                    sp.position = {0.0f, 0.0f, -static_cast<float>(term_alt)};
+                    if (alt_m_ >= term_alt - 0.5) {
+                        transition_to(MissionState::HANDOFF, "pursuit_only altitude reached");
+                        std_msgs::msg::Bool hb;
+                        hb.data = true;
+                        handoff_pub_->publish(hb);
+                        return;
+                    }
+                    break;
+                }
                 sp.position = {0.0f, 0.0f, -static_cast<float>(cruise_alt)};
                 if (alt_m_ >= cruise_alt - 3.0) {
                     transition_to(MissionState::GPS_DENIED_TRANSIT, "cruise altitude reached");
                 }
                 break;
+            }
 
             case MissionState::GPS_DENIED_TRANSIT: {
                 ocm.velocity = true;
-                sp.yaw = climb_yaw_ned_;
+                sp.yaw = yaw_ned_leg;
                 const double speed = is_last_wp
                     ? std::min(cruise_spd, std::max(2.0, rem_dist * 0.4))
                     : cruise_spd;
@@ -236,7 +264,7 @@ private:
                 const double vn = (rem_dist > 0.5) ? (rem_n / rem_dist) * speed : 0.0;
                 const double vz = std::clamp(0.4 * (alt_m_ - cruise_alt), -2.5, 2.5);
                 sp.velocity = {static_cast<float>(vn), static_cast<float>(ve), static_cast<float>(vz)};
-                if (!is_last_wp && rem_dist <= 30.0) {
+                if (!is_last_wp && rem_dist <= 45.0) {
                     RCLCPP_INFO(this->get_logger(),
                         "MISSION WP %zu/%zu reached (pos=%.1f, %.1f)",
                         wp_idx_ + 1, waypoints_.size(), drone_e_, drone_n_);
@@ -247,7 +275,7 @@ private:
                 break;
             }
 
-            case MissionState::TERMINAL_DESCENT:
+            case MissionState::TERMINAL_DESCENT: {
                 ocm.position = true;
                 sp.yaw = yaw_ned_to_target;
                 sp.position = {
@@ -255,14 +283,27 @@ private:
                     static_cast<float>(appr_e_),
                     -static_cast<float>(term_alt)
                 };
-                if (alt_m_ <= term_alt + 1.2) {
-                    transition_to(MissionState::HANDOFF, "low altitude reached, handing off to YOLO pursuit");
+                const double appr_err = std::hypot(appr_e_ - drone_e_, appr_n_ - drone_n_);
+                if (!has_descent_start_ && alt_m_ < 15.0) {
+                    descent_low_start_ = this->now();
+                    has_descent_start_ = true;
+                }
+                const bool low_timeout = has_descent_start_ &&
+                    (this->now() - descent_low_start_).seconds() >= 15.0;
+                const bool aerial_lock = (alt_m_ <= 30.0 && csrt_locked_);
+                if (aerial_lock || (alt_m_ <= term_alt + 2.0 && (appr_err < 12.0 || low_timeout))) {
+                    RCLCPP_INFO(
+                        this->get_logger(),
+                        "MISSION aerial lock acquired at %.1fm -> handing off to terminal dive!",
+                        alt_m_);
+                    transition_to(MissionState::HANDOFF, "aerial lock handoff to terminal dive");
                     std_msgs::msg::Bool hb;
                     hb.data = true;
                     handoff_pub_->publish(hb);
                     return;
                 }
                 break;
+            }
 
             case MissionState::HANDOFF:
                 return;
@@ -286,10 +327,14 @@ private:
     double appr_e_ = 0.0, appr_n_ = 0.0;
     double final_dir_e_ = -1.0, final_dir_n_ = 0.0;
     float climb_yaw_ned_ = -0.46f;
+    float last_leg_yaw_ = -0.46f;
     uint64_t setpoint_counter_ = 0;
     bool is_armed_ = false;
     bool is_offboard_ = false;
     bool has_odom_ = false;
+    bool csrt_locked_ = false;
+    bool has_descent_start_ = false;
+    rclcpp::Time descent_low_start_;
     double drone_e_ = 0.0, drone_n_ = 0.0, alt_m_ = 0.0;
     rclcpp::Time last_log_time_;
 
@@ -301,6 +346,7 @@ private:
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr handoff_pub_;
     rclcpp::Subscription<VehicleStatus>::SharedPtr status_sub_;
     rclcpp::Subscription<VehicleOdometry>::SharedPtr odom_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr csrt_lock_sub_;
 };
 
 int main(int argc, char *argv[])

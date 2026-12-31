@@ -223,3 +223,29 @@ TEST(SortTrackerTest, RequireMotionToLockRejectsDistantParkedDistractor)
     ASSERT_NE(locked, nullptr);
     EXPECT_GT(locked->speed_px_s(), cfg.min_motion_px_s);
 }
+
+TEST(SortTrackerTest, CameraMotionCompensationKeepsLockOnFastPan)
+{
+    TrackerConfig cfg;
+    cfg.min_hits = 2;
+    cfg.iou_threshold = 0.30f;
+    cfg.max_center_dist_ratio = 0.5f;  // tight gate so uncompensated 60 px pan would miss
+    cfg.min_lock_area = 0.0f;
+    cfg.target_class = "car";
+
+    SortTracker tracker;
+    const DetBox initial{200.0f, 240.0f, 40.0f, 30.0f, 0.9f, "car"};
+    tracker.step({initial}, 0.05f, cfg);
+    const auto *locked = tracker.step({initial}, 0.05f, cfg);
+    ASSERT_NE(locked, nullptr);
+    const int original_id = locked->id;
+
+    // Simulate a +60 px horizontal camera pan compensated via CMC before step()
+    tracker.apply_camera_motion(1.0f, 0.0f, 60.0f, 0.0f, 1.0f, 0.0f);
+    const DetBox panned{260.0f, 240.0f, 40.0f, 30.0f, 0.9f, "car"};
+    const auto *after = tracker.step({panned}, 0.05f, cfg);
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->id, original_id);
+    EXPECT_EQ(after->time_since_update, 0);
+    EXPECT_EQ(tracker.tracks().size(), 1u);
+}

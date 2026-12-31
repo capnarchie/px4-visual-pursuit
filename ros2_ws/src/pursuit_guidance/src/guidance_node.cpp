@@ -31,7 +31,9 @@ enum class FlightState {
     ACQUIRE,    // Hold visual lock for N hits before committing
     TRACK,      // Image-based visual servoing (IBVS)
     PURSUE,     // Proportional Navigation (PN) using EKF target odom
-    LOST        // Brief coast toward last EKF pose before SEARCH
+    LOST,       // Brief coast toward last EKF pose before SEARCH
+    DIVE,       // Terminal 3D line-of-sight intercept dive onto target
+    IMPACT      // Terminal intercept reached (safe low hover)
 };
 
 inline const char *state_name(FlightState state)
@@ -43,6 +45,8 @@ inline const char *state_name(FlightState state)
         case FlightState::TRACK:   return "TRACK";
         case FlightState::PURSUE:  return "PURSUE";
         case FlightState::LOST:    return "LOST";
+        case FlightState::DIVE:    return "DIVE";
+        case FlightState::IMPACT:  return "IMPACT";
     }
     return "UNKNOWN";
 }
@@ -112,6 +116,10 @@ public:
         this->declare_parameter<double>("search_yaw_rate", 0.65);  // Search rotation speed (rad/s)
         this->declare_parameter<double>("artificial_delay_ms", 0.0); // Injected perception latency (ms)
         this->declare_parameter<bool>("wait_for_handoff", false);    // Wait for /mission/handoff before taking control
+        this->declare_parameter<double>("dive_speed", 8.0);            // Terminal intercept horizontal speed (m/s)
+        this->declare_parameter<double>("dive_max_vz", 5.5);           // Max terminal descent speed (m/s, NED +down)
+        this->declare_parameter<double>("impact_alt_m", 1.1);          // Altitude threshold for IMPACT trigger (m)
+        this->declare_parameter<double>("impact_range_m", 1.8);        // Horizontal range threshold for IMPACT (m)
 
         // -------------------------------------------------------------
         // Publishers to PX4 & Telemetry
@@ -160,6 +168,15 @@ public:
                     RCLCPP_INFO(this->get_logger(), "Mission HANDOFF received -> engaging terminal visual pursuit!");
                     transition_to(target_detected_ ? FlightState::ACQUIRE : FlightState::SEARCH, "mission handoff");
                 }
+            });
+
+        dive_cmd_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/guidance/dive_cmd", rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
+            [this](const std_msgs::msg::Bool::SharedPtr msg) {
+                dive_cmd_ = msg->data;
+                RCLCPP_INFO(
+                    this->get_logger(),
+                    "Operator dive_cmd=%s", dive_cmd_ ? "ENGAGE" : "ABORT/RESET");
             });
 
         // -------------------------------------------------------------
@@ -321,12 +338,17 @@ private:
         const double max_lat_vel = this->get_parameter("max_lat_vel").as_double();
         const double search_yaw = this->get_parameter("search_yaw_rate").as_double();
         const double desired_box_area = this->get_parameter("target_box_area").as_double();
+        const double dive_speed = this->get_parameter("dive_speed").as_double();
+        const double dive_max_vz = this->get_parameter("dive_max_vz").as_double();
+        const double impact_alt_m = this->get_parameter("impact_alt_m").as_double();
+        (void)this->get_parameter("impact_range_m");
 
         const double ekf_age = (now - last_ekf_time_).seconds();
         const bool ekf_ready = has_odom_ && has_ekf_ && (ekf_age < 0.5) && (ekf_std_ <= max_ekf_std);
 
         float vel_north = 0.0f;
         float vel_east = 0.0f;
+        float dive_vz = 0.0f;
         float yaw_rate = 0.0f;
         reversing_ = false;
         const float target_bottom_y = target_cy_ + 0.5f * target_box_h_;
@@ -460,6 +482,8 @@ private:
             if (!target_detected_) {
                 lost_enter_time_ = now;
                 transition_to(FlightState::LOST, "detection timed out");
+            } else if (dive_cmd_) {
+                transition_to(FlightState::DIVE, "operator dive command");
             } else if (guidance_mode == "pn" && ekf_ready) {
                 transition_to(FlightState::PURSUE, "EKF converged, engaging PN");
                 compute_pn();
@@ -473,6 +497,9 @@ private:
                 lost_enter_time_ = now;
                 has_filt_range_ = false;
                 transition_to(FlightState::LOST, "detection timed out");
+            } else if (dive_cmd_) {
+                has_filt_range_ = false;
+                transition_to(FlightState::DIVE, "operator dive command");
             } else if (guidance_mode != "pn" || !ekf_ready) {
                 has_filt_range_ = false;
                 transition_to(FlightState::TRACK, guidance_mode != "pn" ? "mode=ibvs" : "EKF stale/uncertain");
@@ -495,14 +522,51 @@ private:
                 yaw_rate = last_target_side_ * static_cast<float>(search_yaw);
             }
             break;
+
+        case FlightState::DIVE:
+            if (!dive_cmd_) {
+                transition_to(FlightState::TRACK, "dive aborted by operator");
+            } else {
+                // Pure visual body-frame optical homing (immune to VPS / EKF drift!)
+                const float error_x = (target_cx_ - 320.0f) / 320.0f;
+                const float error_y = (target_cy_ - 240.0f) / 240.0f;
+                yaw_rate = std::clamp(
+                    static_cast<float>(kp_yaw * 1.2 * error_x), -2.5f, 2.5f);
+                const float body_vx = static_cast<float>(
+                    dive_speed * std::max(0.4, 1.0 - 0.6 * std::abs(error_x)));
+                vel_north = body_vx * std::cos(current_yaw_);
+                vel_east = body_vx * std::sin(current_yaw_);
+                // Camera is mounted 24 deg down; steep slope (0.52 + 3.2*err_y) hits roof squarely
+                dive_vz = static_cast<float>(std::clamp(
+                    body_vx * 0.52 + 3.2 * error_y, 0.8, dive_max_vz));
+                last_v_close_ = body_vx;
+
+                if (current_altitude_ <= impact_alt_m ||
+                    (target_box_area_ >= 14000.0f && current_altitude_ <= 2.2f)) {
+                    transition_to(FlightState::IMPACT, "TERMINAL INTERCEPT — DIRECT HIT!");
+                }
+            }
+            break;
+
+        case FlightState::IMPACT:
+            vel_north = 0.0f;
+            vel_east = 0.0f;
+            yaw_rate = 0.0f;
+            dive_vz = 0.0f;
+            if (!dive_cmd_) {
+                transition_to(FlightState::TRACK, "reset from impact — climbing back to standoff");
+            }
+            break;
         }
 
         // Velocity slew-rate limiter + altitude-floor guard
-        if (current_state_ == FlightState::TAKEOFF) {
+        if (current_state_ == FlightState::TAKEOFF || current_state_ == FlightState::IMPACT) {
             cmd_vel_north_ = 0.0f;
             cmd_vel_east_ = 0.0f;
         } else {
-            const double active_accel = reversing_ ? reverse_accel : max_accel;
+            const double active_accel = (current_state_ == FlightState::DIVE)
+                ? 6.0
+                : (reversing_ ? reverse_accel : max_accel);
             const float dv_max = static_cast<float>(std::max(0.1, active_accel) * 0.05);
             const float dn = vel_north - cmd_vel_north_;
             const float de = vel_east - cmd_vel_east_;
@@ -515,7 +579,7 @@ private:
                 cmd_vel_north_ = vel_north;
                 cmd_vel_east_ = vel_east;
             }
-            if (current_altitude_ < 1.2f) {
+            if (current_altitude_ < 1.2f && current_state_ != FlightState::DIVE) {
                 cmd_vel_north_ = 0.0f;
                 cmd_vel_east_ = 0.0f;
             }
@@ -543,6 +607,16 @@ private:
             sp.velocity = {NAN, NAN, NAN};
             sp.yaw = static_cast<float>(this->get_parameter("takeoff_yaw").as_double());
             sp.yawspeed = NAN;
+        } else if (current_state_ == FlightState::DIVE) {
+            sp.position = {NAN, NAN, NAN};
+            sp.velocity = {cmd_vel_north_, cmd_vel_east_, dive_vz};
+            sp.yaw = NAN;
+            sp.yawspeed = yaw_rate;
+        } else if (current_state_ == FlightState::IMPACT) {
+            sp.position = {NAN, NAN, -1.5f};
+            sp.velocity = {0.0f, 0.0f, NAN};
+            sp.yaw = NAN;
+            sp.yawspeed = 0.0f;
         } else {
             sp.position = {NAN, NAN, target_z};
             sp.velocity = {cmd_vel_north_, cmd_vel_east_, NAN};
@@ -617,6 +691,7 @@ private:
     bool has_filt_range_;
     bool reversing_;
     bool handoff_received_ = false;
+    bool dive_cmd_ = false;
     float cmd_vel_north_;
     float cmd_vel_east_;
 
@@ -638,6 +713,7 @@ private:
     rclcpp::Subscription<VehicleStatus>::SharedPtr vehicle_status_sub_;
     rclcpp::Subscription<VehicleOdometry>::SharedPtr odometry_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr handoff_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr dive_cmd_sub_;
 };
 
 int main(int argc, char *argv[])

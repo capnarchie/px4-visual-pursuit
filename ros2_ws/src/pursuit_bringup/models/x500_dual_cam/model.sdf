@@ -5,15 +5,43 @@
       <uri>x500</uri>
     </include>
 
-    <!-- Existing forward-tilted tracking camera (24 deg down) -->
-    <include merge="true">
-      <uri>model://mono_cam</uri>
-      <pose>.12 .03 .242 0 0.42 0</pose>
-    </include>
+    <!-- Fixed wide-FOV (105 deg) forward-tilted FPV tracking camera (24 deg down) -->
+    <link name="fpv_cam_link">
+      <pose relative_to="base_link">.12 .03 .242 0 0.42 0</pose>
+      <inertial>
+        <mass>0.03</mass>
+        <inertia>
+          <ixx>0.00001</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>0.00001</iyy>
+          <iyz>0</iyz>
+          <izz>0.00001</izz>
+        </inertia>
+      </inertial>
+      <gravity>false</gravity>
+      <sensor name="fpv_imager" type="camera">
+        <pose>0 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>1.8326</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>480</height>
+          </image>
+          <clip>
+            <near>0.1</near>
+            <far>4000</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>60</update_rate>
+        <visualize>false</visualize>
+        <topic>camera</topic>
+      </sensor>
+    </link>
     <joint name="CameraJoint" type="fixed">
       <parent>base_link</parent>
-      <child>mono_cam/base_link</child>
-      <pose relative_to="base_link">.12 .03 .242 0 0.42 0</pose>
+      <child>fpv_cam_link</child>
     </joint>
 
     <!-- Downward nadir camera (90 deg straight down) for satellite map matching -->
@@ -45,7 +73,7 @@
           </clip>
         </camera>
         <always_on>1</always_on>
-        <update_rate>15</update_rate>
+        <update_rate>10</update_rate>
         <visualize>false</visualize>
         <topic>down_camera</topic>
       </sensor>
@@ -53,6 +81,45 @@
     <joint name="DownCameraJoint" type="fixed">
       <parent>base_link</parent>
       <child>down_cam_link</child>
+    </joint>
+
+    <!-- Lightweight 3rd-person chase camera (480x360 @ 10 Hz) -->
+    <link name="chase_cam_link">
+      <pose relative_to="base_link">-3.8 0 1.6 0 0.36 0</pose>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia>
+          <ixx>0.000001</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>0.000001</iyy>
+          <iyz>0</iyz>
+          <izz>0.000001</izz>
+        </inertia>
+      </inertial>
+      <gravity>false</gravity>
+      <sensor name="chase_imager" type="camera">
+        <pose>0 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>1.35</horizontal_fov>
+          <image>
+            <width>480</width>
+            <height>360</height>
+          </image>
+          <clip>
+            <near>0.2</near>
+            <far>4000</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>5</update_rate>
+        <visualize>false</visualize>
+        <topic>chase_camera</topic>
+      </sensor>
+    </link>
+    <joint name="ChaseCameraJoint" type="fixed">
+      <parent>base_link</parent>
+      <child>chase_cam_link</child>
     </joint>
 
     <!-- Evaluation-only ground-truth pose publisher (NEVER read by VPS or PX4) -->

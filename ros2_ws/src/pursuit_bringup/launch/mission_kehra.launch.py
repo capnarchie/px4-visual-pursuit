@@ -16,6 +16,7 @@ def launch_setup(context, *args, **kwargs):
 
     headless_val = LaunchConfiguration('headless').perform(context)
     rqt_val = LaunchConfiguration('rqt').perform(context)
+    viewer_val = LaunchConfiguration('viewer').perform(context).lower()
     mission_range = LaunchConfiguration('mission_range').perform(context).lower()
     matcher_type = LaunchConfiguration('matcher_type').perform(context).lower()
     cruise_alt = float(LaunchConfiguration('cruise_alt').perform(context))
@@ -33,9 +34,30 @@ def launch_setup(context, *args, **kwargs):
     if mission_range == 'short':
         target_east, target_north = -290.0, 275.0
         route_csv_path = ''
+        gz_world_name = 'kehra_paasiku'
+        pursuit_only = False
+    elif mission_range == 'pursuit_only':
+        # Spawn drone 27.3m away at 12m aerial perch facing target_car straight on (~24 deg depression)
+        src_sdf = os.path.join(pkg_bringup, 'worlds', 'kehra_paasiku.sdf')
+        dst_sdf = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'worlds', 'kehra_pursuit_test.sdf')
+        with open(src_sdf, 'r', encoding='utf-8') as f:
+            sdf_txt = f.read()
+        sdf_txt = sdf_txt.replace('<world name="kehra_paasiku">', '<world name="kehra_pursuit_test">')
+        sdf_txt = sdf_txt.replace(
+            '<pose>0 0 0.2 0 0 2.2</pose>',
+            '<pose>-4574.0 952.0 0.2 0 0 -2.688</pose>',
+        )
+        with open(dst_sdf, 'w', encoding='utf-8') as f:
+            f.write(sdf_txt)
+        target_east, target_north = 0.0, 0.0
+        route_csv_path = ''
+        gz_world_name = 'kehra_pursuit_test'
+        pursuit_only = True
     else:
         target_east, target_north = float(default_target_e), float(default_target_n)
         route_csv_path = os.path.join(repo_root, 'maps', 'kehra_paasiku_route.csv')
+        gz_world_name = 'kehra_paasiku'
+        pursuit_only = False
 
     # Isolated PX4 working dir so parameters.bson never leaks GPS-on settings
     px4_workdir = '/tmp/px4_kehra_work'
@@ -70,7 +92,7 @@ def launch_setup(context, *args, **kwargs):
 
     px4_env = dict(os.environ)
     px4_env.update({
-        'PX4_GZ_WORLD': 'kehra_paasiku',
+        'PX4_GZ_WORLD': gz_world_name,
         'PX4_GZ_MODELS': px4_models,
         'PX4_GZ_WORLDS': px4_worlds,
         'GZ_SIM_RESOURCE_PATH': gz_resource_path,
@@ -116,6 +138,9 @@ def launch_setup(context, *args, **kwargs):
             'matcher_type': matcher_type,
             'min_sat_alt': 65.0,
             'search_radius_m': 110.0,
+            'start_in_optflow': pursuit_only,
+            'gt_origin_e': -4574.0 if pursuit_only else 0.0,
+            'gt_origin_n': 952.0 if pursuit_only else 0.0,
         }],
         output='screen'
     )
@@ -130,8 +155,10 @@ def launch_setup(context, *args, **kwargs):
             'route_csv_path': route_csv_path,
             'cruise_alt': cruise_alt,
             'cruise_speed': cruise_speed,
-            'terminal_alt': 4.5,
-            'standoff_offset_m': 9.5,
+            'terminal_alt': 12.0 if pursuit_only else 18.0,
+            'standoff_offset_m': 35.0,
+            'pursuit_only': pursuit_only,
+            'pursuit_only_yaw_ned': -2.024,
         }],
         output='screen'
     )
@@ -150,16 +177,43 @@ def launch_setup(context, *args, **kwargs):
     )
 
     # 7. Terminal visual pursuit pipeline (waits silently for /mission/handoff)
-    model_path = os.path.join(repo_root, 'models', 'yolo11s_416_fp32.xml')
+    int8_path = os.path.join(repo_root, 'models', 'yolo11s_416_int8.xml')
+    model_path = int8_path if os.path.exists(int8_path) else os.path.join(repo_root, 'models', 'yolo11s_416_fp32.xml')
+    use_hud_window = (
+        rqt_val in ['1', 'true', 'True']
+        and headless_val not in ['1', 'true', 'True']
+        and viewer_val == 'hud'
+    )
     detector_node = Node(
         package='pursuit_detector',
         executable='yolo_detector',
-        parameters=[{'model_path': model_path}],
+        parameters=[{
+            'model_path': model_path,
+            'conf_threshold': 0.25,
+            'idle_during_transit': (not pursuit_only),
+            'csrt_locked_hz': 2.0,
+            'publish_debug': False,
+        }],
         output='screen'
     )
     tracker_node = Node(
         package='pursuit_tracker',
         executable='tracker_node',
+        parameters=[{
+            'min_lock_area': 500.0,
+            'static_lock_min_area': 900.0,
+            'enable_cmc': True,
+            'enable_csrt_lock': True,
+            'csrt_rate_hz': 60.0,
+            'hsv_min_corr': 0.35,
+            'max_hsv_bad_frames': 10,
+            'reanchor_iou_threshold': 0.25,
+            'reanchor_interval_s': 0.5,
+            'csrt_filter_lr': 0.005,
+            'max_unconfirmed_s': 2.5,
+            'reid_min_corr': 0.45,
+            'show_hud_window': use_hud_window,
+        }],
         output='screen'
     )
     localizer_node = Node(
@@ -172,8 +226,8 @@ def launch_setup(context, *args, **kwargs):
         executable='guidance_node',
         parameters=[{
             'wait_for_handoff': True,
-            'target_altitude': 4.5,
-            'guidance_mode': 'pn',
+            'target_altitude': 12.0 if pursuit_only else 18.0,
+            'guidance_mode': 'ibvs',
             'target_topic': '/tracker/target',
         }],
         output='screen'
@@ -185,7 +239,7 @@ def launch_setup(context, *args, **kwargs):
         detector_node, tracker_node, localizer_node, guidance_node,
     ]
 
-    if rqt_val in ['1', 'true', 'True']:
+    if rqt_val in ['1', 'true', 'True'] and viewer_val == 'rqt':
         rqt_node = Node(
             package='rqt_image_view',
             executable='rqt_image_view',
@@ -201,12 +255,14 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('headless', default_value='false'),
         DeclareLaunchArgument('rqt', default_value='true'),
+        DeclareLaunchArgument('viewer', default_value='hud',
+                              description='hud (native 60 FPS C++ OpenCV window) or rqt (Python Qt image view)'),
         DeclareLaunchArgument('mission_range', default_value='full',
-                              description='full (2.07 km Kehra->Paasiku) or short (400 m test)'),
+                              description='full (6.11 km), short (400 m), or pursuit_only (25s test at Salumetsa)'),
         DeclareLaunchArgument('matcher_type', default_value='ncc',
                               description='Map matcher: ncc (default) or orb'),
         DeclareLaunchArgument('cruise_alt', default_value='110.0'),
-        DeclareLaunchArgument('cruise_speed', default_value='15.0'),
+        DeclareLaunchArgument('cruise_speed', default_value='22.0'),
         DeclareLaunchArgument('pattern', default_value='figure8'),
         DeclareLaunchArgument('speed', default_value='1.2'),
         OpaqueFunction(function=launch_setup),

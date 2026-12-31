@@ -191,6 +191,7 @@ struct MatchResult {
     double corr = 0.0;
     double psr = 0.0;
     int inliers = 0;
+    cv::Mat corr_heatmap;
 };
 
 inline MatchResult match_ncc(
@@ -263,6 +264,23 @@ inline MatchResult match_ncc(
     cv::Scalar mean_s, std_s;
     cv::meanStdDev(corr_map, mean_s, std_s, mask);
     const double psr = (max_val - mean_s[0]) / std::max(1e-4, std_s[0]);
+
+    // Build compact glowing 120x120 NCC correlation heatmap with peak crosshair
+    cv::Mat hm_u8;
+    cv::normalize(corr_map, hm_u8, 0, 255, cv::NORM_MINMAX, CV_8U);
+    cv::Mat hm_bgr;
+    cv::applyColorMap(hm_u8, hm_bgr, cv::COLORMAP_INFERNO);
+    cv::resize(hm_bgr, res.corr_heatmap, cv::Size(120, 120), 0, 0, cv::INTER_LINEAR);
+    const int hx = std::clamp(
+        static_cast<int>(std::round((max_loc.x + 0.5) * 120.0 / std::max(1, corr_map.cols))), 0, 119);
+    const int hy = std::clamp(
+        static_cast<int>(std::round((max_loc.y + 0.5) * 120.0 / std::max(1, corr_map.rows))), 0, 119);
+    const cv::Scalar mark_col = (max_val >= min_corr && psr >= min_psr)
+        ? cv::Scalar(100, 255, 120)
+        : cv::Scalar(255, 255, 255);
+    cv::line(res.corr_heatmap, cv::Point(std::max(0, hx - 8), hy), cv::Point(std::min(119, hx + 8), hy), mark_col, 1, cv::LINE_AA);
+    cv::line(res.corr_heatmap, cv::Point(hx, std::max(0, hy - 8)), cv::Point(hx, std::min(119, hy + 8)), mark_col, 1, cv::LINE_AA);
+    cv::circle(res.corr_heatmap, cv::Point(hx, hy), 3, mark_col, 1, cv::LINE_AA);
 
     res.patch_center_mx = x0 + (max_loc.x + dx) + (pw - 1) * 0.5;
     res.patch_center_my = y0 + (max_loc.y + dy) + (ph - 1) * 0.5;
