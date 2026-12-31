@@ -1,4 +1,4 @@
-# PX4 Visual Pursuit: Zero-GPS Strike (v2.1) & Counter-UAV Air-to-Air Interceptor (v3.0)
+# PX4 Visual Pursuit: Zero-GPS Strike (v2.1), Counter-UAV (v3.0) & Cooperative Swarm (v4.0)
 
 [![CI](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml/badge.svg)](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml)
 
@@ -51,6 +51,18 @@ End-to-end **GPS-denied** satellite map-matching and **fixed-camera FPV visual t
 
 ---
 
+## Mission Mode 3: 1-to-Many Cooperative Counter-UAV Swarm (v4.0)
+
+![v4.0 1-to-Many Cooperative Counter-UAV Demo](docs/media/v4_swarm_demo.gif)
+
+*One operator supervising **2 autonomous PX4 SITL interceptors** against a **2-Shahed weaving wave**: noisy acoustic/RF cueing → exact min-TTI assignment (`A1=S1 A2=S2`) → bearing-gated visual lock → **`2/2 DOUBLE SPLASH!`** (`UAV-1: 2.80 m`, `UAV-2: 2.94 m`) with neutralized targets plummeting out of the sky.*
+
+- **Exact Min-TTI Allocator & Separation Bubble:** Header-only `swarm_allocator.hpp` (optimal Hungarian 1-to-1 assignment with `0.6 s` hysteresis, automatic teammate re-tasking, and `5.0 m` repulsive separation bubble).
+- **Unit Tests:** **30 / 30 passing** (`pursuit_localizer` + `pursuit_guidance`).
+- **Dual-PX4 SITL Stack:** Namespaced `px4 -i 0` (`uav1`) & `px4 -i 1` (`uav2`, `PX4_GZ_STANDALONE=1`), `20 Hz` FPV cameras, **zero `MAG #0` timeouts** on a 6-core laptop CPU.
+
+---
+
 ## System Architecture (v2.1)
 
 ```text
@@ -91,7 +103,7 @@ End-to-end **GPS-denied** satellite map-matching and **fixed-camera FPV visual t
 | **CPU Offload During Lock** | YOLO throttle via `/tracker/csrt_locked` | **~11 FPS → 2.0 FPS** while CSRT runs independently at up to 60 Hz |
 | **Seamless Aerial Intercept** | Full uncut 6.11 km mission | **`24.7 m` aerial lock → direct-hit `IMPACT!`** (`0` drops, `0` ID switches) |
 | **Localization (`pursuit_localizer`)** | Unit tests (`colcon test`) | **25 / 25 passing** *(4-state ground EKF + 6-state 3D air-to-air EKF & PN3D)* |
-| **Guidance (v1.0 PN vs IBVS)** | 6 arena trials (`4.5 m` alt) | **100.0% success / 0 crashes** *(both modes)* |
+| **Guidance (`pursuit_guidance`)** | Unit tests + v1.0 arena trials | **5 / 5 gtest passing** *(min-TTI allocator + sep bubble)* · **100%** v1.0 success |
 
 ---
 
@@ -143,6 +155,15 @@ python3 tools/monte_carlo_cuav.py
 
 # Record zero-rosbag 2x2 1080p C-UAV demo MP4 + GIF
 python3 tools/record_cuav_demo.py docs/media/v3_cuav_demo.mp4 --gif docs/media/v3_cuav_demo.gif
+```
+
+### Run v4.0 1-to-Many Cooperative Swarm (2v2)
+```bash
+source /opt/ros/kilted/setup.bash && source ros2_ws/install/setup.bash
+ros2 launch pursuit_bringup cuav_swarm.launch.py guidance_mode:=pn3d
+
+# Record zero-rosbag 2x2 1080p 1-Operator Swarm Tactical Wall MP4 + GIF
+python3 tools/record_swarm_demo.py docs/media/v4_swarm_demo.mp4 --gif docs/media/v4_swarm_demo.gif
 ```
 
 ### Run v1.0 Fuel Arena Stack & Clean Shutdown

@@ -1,0 +1,73 @@
+# Bridge configuration for v4.0 1-to-Many Cooperative Counter-UAV (2v2)
+
+# UAV-1 Forward FPV Camera
+- ros_topic_name: "/uav1/camera/image_raw"
+  gz_topic_name: "/uav1/camera"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/uav1/camera/camera_info"
+  gz_topic_name: "/uav1/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+
+# UAV-2 Forward FPV Camera
+- ros_topic_name: "/uav2/camera/image_raw"
+  gz_topic_name: "/uav2/camera"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/uav2/camera/camera_info"
+  gz_topic_name: "/uav2/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+
+# Interceptor GT poses (eval-only)
+- ros_topic_name: "/uav1/drone/gt_pose"
+  gz_topic_name: "/uav1/gt_pose"
+  ros_type_name: "geometry_msgs/msg/PoseStamped"
+  gz_type_name: "gz.msgs.Pose"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/uav2/drone/gt_pose"
+  gz_topic_name: "/uav2/gt_pose"
+  ros_type_name: "geometry_msgs/msg/PoseStamped"
+  gz_type_name: "gz.msgs.Pose"
+  direction: GZ_TO_ROS
+
+# Hostile Shahed Wave Velocity Commands (ROS 2 -> Gazebo)
+- ros_topic_name: "/shahed_1/cmd_vel"
+  gz_topic_name: "/shahed_1/cmd_vel"
+  ros_type_name: "geometry_msgs/msg/Twist"
+  gz_type_name: "gz.msgs.Twist"
+  direction: ROS_TO_GZ
+
+- ros_topic_name: "/shahed_2/cmd_vel"
+  gz_topic_name: "/shahed_2/cmd_vel"
+  ros_type_name: "geometry_msgs/msg/Twist"
+  gz_type_name: "gz.msgs.Twist"
+  direction: ROS_TO_GZ
+
+# Hostile Shahed GT Poses (for cue simulator & eval)
+- ros_topic_name: "/shahed_1/ground_truth/pose"
+  gz_topic_name: "/shahed_1/pose"
+  ros_type_name: "geometry_msgs/msg/PoseStamped"
+  gz_type_name: "gz.msgs.Pose"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/shahed_2/ground_truth/pose"
+  gz_topic_name: "/shahed_2/pose"
+  ros_type_name: "geometry_msgs/msg/PoseStamped"
+  gz_type_name: "gz.msgs.Pose"
+  direction: GZ_TO_ROS
+
+# Simulation Clock
+- ros_topic_name: "/clock"
+  gz_topic_name: "/clock"
+  ros_type_name: "rosgraph_msgs/msg/Clock"
+  gz_type_name: "gz.msgs.Clock"
+  direction: GZ_TO_ROS

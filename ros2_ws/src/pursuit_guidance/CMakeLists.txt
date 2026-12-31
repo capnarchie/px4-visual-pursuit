@@ -28,6 +28,10 @@ ament_target_dependencies(guidance_node
 )
 
 add_executable(cuav_interceptor_node src/cuav_interceptor_node.cpp)
+target_include_directories(cuav_interceptor_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
 ament_target_dependencies(cuav_interceptor_node
   rclcpp
   vision_msgs
@@ -39,10 +43,39 @@ ament_target_dependencies(cuav_interceptor_node
 )
 target_link_libraries(cuav_interceptor_node Eigen3::Eigen)
 
+add_executable(swarm_coordinator_node src/swarm_coordinator_node.cpp)
+target_include_directories(swarm_coordinator_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+ament_target_dependencies(swarm_coordinator_node
+  rclcpp
+  px4_msgs
+  geometry_msgs
+  std_msgs
+)
+target_link_libraries(swarm_coordinator_node Eigen3::Eigen)
+
+ament_export_include_directories(include)
+
+install(DIRECTORY include/
+  DESTINATION include
+)
+
 install(TARGETS
   guidance_node
   cuav_interceptor_node
+  swarm_coordinator_node
   DESTINATION lib/${PROJECT_NAME}
 )
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_swarm_allocator test/test_swarm_allocator.cpp)
+  target_include_directories(test_swarm_allocator PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  target_link_libraries(test_swarm_allocator Eigen3::Eigen)
+endif()
 
 ament_package()

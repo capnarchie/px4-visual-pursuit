@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sdf version="1.9">
+  <model name="shahed_target_1">
+    <static>false</static>
+    <link name="body">
+      <gravity>false</gravity>
+      <inertial>
+        <mass>5.0</mass>
+        <inertia>
+          <ixx>1.2</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>1.5</iyy><iyz>0</iyz><izz>2.2</izz>
+        </inertia>
+      </inertial>
+      <collision name="collision">
+        <geometry>
+          <box><size>2.6 2.5 0.5</size></box>
+        </geometry>
+      </collision>
+
+      <!-- Main dark fuselage (2.8m long along +X) -->
+      <visual name="fuselage">
+        <pose>0 0 0 0 1.5708 0</pose>
+        <geometry>
+          <cylinder><radius>0.18</radius><length>2.6</length></cylinder>
+        </geometry>
+        <material>
+          <ambient>0.14 0.14 0.16 1</ambient>
+          <diffuse>0.18 0.18 0.20 1</diffuse>
+        </material>
+      </visual>
+
+      <!-- High-visibility orange nosecone tip -->
+      <visual name="nosecone">
+        <pose>1.45 0 0 0 1.5708 0</pose>
+        <geometry>
+          <cylinder><radius>0.11</radius><length>0.45</length></cylinder>
+        </geometry>
+        <material>
+          <ambient>0.95 0.42 0.08 1</ambient>
+          <diffuse>1.0 0.48 0.10 1</diffuse>
+        </material>
+      </visual>
+
+      <!-- Delta wing slabs (left & right swept back, 2.5m total wingspan) -->
+      <visual name="wing_left">
+        <pose>-0.25 0.68 0 0 0 -0.62</pose>
+        <geometry>
+          <box><size>1.45 1.35 0.08</size></box>
+        </geometry>
+        <material>
+          <ambient>0.12 0.13 0.15 1</ambient>
+          <diffuse>0.16 0.17 0.20 1</diffuse>
+        </material>
+      </visual>
+      <visual name="wing_right">
+        <pose>-0.25 -0.68 0 0 0 0.62</pose>
+        <geometry>
+          <box><size>1.45 1.35 0.08</size></box>
+        </geometry>
+        <material>
+          <ambient>0.12 0.13 0.15 1</ambient>
+          <diffuse>0.16 0.17 0.20 1</diffuse>
+        </material>
+      </visual>
+
+      <!-- Twin vertical wingtip stabilizer fins -->
+      <visual name="fin_left">
+        <pose>-0.92 1.22 0.16 0 0 0</pose>
+        <geometry>
+          <box><size>0.65 0.06 0.58</size></box>
+        </geometry>
+        <material>
+          <ambient>0.10 0.10 0.12 1</ambient>
+          <diffuse>0.14 0.14 0.16 1</diffuse>
+        </material>
+      </visual>
+      <visual name="fin_right">
+        <pose>-0.92 -1.22 0.16 0 0 0</pose>
+        <geometry>
+          <box><size>0.65 0.06 0.58</size></box>
+        </geometry>
+        <material>
+          <ambient>0.10 0.10 0.12 1</ambient>
+          <diffuse>0.14 0.14 0.16 1</diffuse>
+        </material>
+      </visual>
+
+      <!-- Rear pusher prop hub -->
+      <visual name="pusher_hub">
+        <pose>-1.42 0 0 0 0 0</pose>
+        <geometry>
+          <box><size>0.08 0.95 0.08</size></box>
+        </geometry>
+        <material>
+          <ambient>0.25 0.25 0.25 1</ambient>
+          <diffuse>0.35 0.35 0.35 1</diffuse>
+        </material>
+      </visual>
+    </link>
+
+    <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
+      <topic>/shahed_1/cmd_vel</topic>
+    </plugin>
+
+    <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+      <publish_link_pose>false</publish_link_pose>
+      <publish_nested_model_pose>false</publish_nested_model_pose>
+      <publish_model_pose>true</publish_model_pose>
+      <use_pose_vector_msg>false</use_pose_vector_msg>
+      <update_frequency>30</update_frequency>
+      <topic>/shahed_1/pose</topic>
+    </plugin>
+  </model>
+</sdf>

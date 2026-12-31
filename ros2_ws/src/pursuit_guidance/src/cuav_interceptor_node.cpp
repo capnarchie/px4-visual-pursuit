@@ -1,4 +1,5 @@
 #include "pursuit_localizer/air_target_ekf.hpp"
+#include "pursuit_guidance/swarm_allocator.hpp"
 
 #include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -59,7 +60,12 @@ public:
         this->declare_parameter<double>("pn_nav_gain", 3.5);
         this->declare_parameter<double>("pn_max_accel", 24.0);
         this->declare_parameter<double>("ekf_max_std_m", 12.0);
+        this->declare_parameter<int>("target_system", 1);
+        this->declare_parameter<double>("spawn_x", 0.0);
+        this->declare_parameter<double>("spawn_y", 0.0);
         this->declare_parameter<double>("spawn_z", 0.05);
+        this->declare_parameter<double>("separation_radius_m", 5.0);
+        this->declare_parameter<double>("max_sep_vel", 4.0);
 
         ocm_pub_ = this->create_publisher<OffboardControlMode>("/fmu/in/offboard_control_mode", 10);
         sp_pub_ = this->create_publisher<TrajectorySetpoint>("/fmu/in/trajectory_setpoint", 10);
@@ -109,14 +115,34 @@ public:
         odom_sub_ = this->create_subscription<VehicleOdometry>(
             "/fmu/out/vehicle_odometry", rclcpp::SensorDataQoS(),
             [this](const VehicleOdometry::SharedPtr msg) {
+                const double spawn_x = this->get_parameter("spawn_x").as_double();
+                const double spawn_y = this->get_parameter("spawn_y").as_double();
                 const double spawn_z = this->get_parameter("spawn_z").as_double();
                 alt_m_ = -msg->position[2];
                 // PX4 NED -> ENU: x_e = y_n, y_e = x_n, z_e = -z_n + spawn_z
-                drone_pos_enu_ = Eigen::Vector3d(msg->position[1], msg->position[0], -msg->position[2] + spawn_z);
+                drone_pos_enu_ = Eigen::Vector3d(
+                    msg->position[1] + spawn_x,
+                    msg->position[0] + spawn_y,
+                    -msg->position[2] + spawn_z);
                 drone_vel_enu_ = Eigen::Vector3d(msg->velocity[1], msg->velocity[0], -msg->velocity[2]);
                 const float w = msg->q[0], x = msg->q[1], y = msg->q[2], z = msg->q[3];
                 yaw_ned_ = std::atan2(2.0f * (w * z + x * y), 1.0f - 2.0f * (y * y + z * z));
                 has_odom_ = true;
+            });
+
+        cue_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
+            "/swarm/cue", 10,
+            [this](const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+                cue_pos_enu_ = Eigen::Vector3d(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z);
+                has_cue_ = true;
+                last_cue_time_ = this->now();
+            });
+        peer_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
+            "/swarm/peer_pose", 10,
+            [this](const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+                peer_pos_enu_ = Eigen::Vector3d(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z);
+                has_peer_ = true;
+                last_peer_time_ = this->now();
             });
 
         ekf_odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
@@ -161,6 +187,8 @@ public:
 
         last_det_time_ = this->now();
         last_ekf_time_ = this->now();
+        last_cue_time_ = this->now();
+        last_peer_time_ = this->now();
         last_log_time_ = this->now();
         timer_ = this->create_wall_timer(50ms, std::bind(&CuavInterceptorNode::control_loop, this));
         RCLCPP_INFO(
@@ -194,13 +222,14 @@ private:
 
     void publish_cmd(uint16_t command, float p1 = 0.0f, float p2 = 0.0f)
     {
+        const uint8_t sys_id = static_cast<uint8_t>(this->get_parameter("target_system").as_int());
         VehicleCommand msg{};
         msg.param1 = p1;
         msg.param2 = p2;
         msg.command = command;
-        msg.target_system = 1;
+        msg.target_system = sys_id;
         msg.target_component = 1;
-        msg.source_system = 1;
+        msg.source_system = sys_id;
         msg.source_component = 1;
         msg.from_external = true;
         msg.timestamp = this->get_clock()->now().nanoseconds() / 1000;
@@ -266,6 +295,24 @@ private:
             }
         }
 
+        const bool cue_fresh = has_cue_ && ((now - last_cue_time_).seconds() < 2.0);
+        const bool peer_fresh = has_peer_ && ((now - last_peer_time_).seconds() < 1.0);
+        const double sep_radius = this->get_parameter("separation_radius_m").as_double();
+        const double max_sep_vel = this->get_parameter("max_sep_vel").as_double();
+
+        auto cue_yaw_err = [&]() -> float {
+            const Eigen::Vector3d r_enu = cue_pos_enu_ - drone_pos_enu_;
+            const float desired_yaw_ned = std::atan2(
+                static_cast<float>(r_enu.x()), static_cast<float>(r_enu.y()));
+            float err_yaw = desired_yaw_ned - yaw_ned_;
+            while (err_yaw > static_cast<float>(M_PI)) err_yaw -= static_cast<float>(2.0 * M_PI);
+            while (err_yaw < -static_cast<float>(M_PI)) err_yaw += static_cast<float>(2.0 * M_PI);
+            return err_yaw;
+        };
+        auto cue_yaw_rate = [&]() -> float {
+            return std::clamp(2.2f * cue_yaw_err(), -2.5f, 2.5f);
+        };
+
         TrajectorySetpoint sp{};
         sp.position = {NAN, NAN, -static_cast<float>(takeoff_alt)};
         sp.velocity = {0.0f, 0.0f, NAN};
@@ -286,8 +333,11 @@ private:
             case InterceptState::ACQUIRE:
                 sp.position = {0.0f, 0.0f, -static_cast<float>(takeoff_alt)};
                 sp.velocity = {NAN, NAN, NAN};
-                if (target_detected_ && consecutive_hits_ >= 2) {
+                if (target_detected_ && consecutive_hits_ >= 2 &&
+                    (!cue_fresh || !has_odom_ || std::abs(cue_yaw_err()) < 0.38f)) {
                     transition_to(InterceptState::INTERCEPT_3D, "aerial lock confirmed");
+                } else if (cue_fresh && has_odom_) {
+                    sp.yawspeed = cue_yaw_rate();
                 } else {
                     sp.yawspeed = last_target_side_ * static_cast<float>(search_yaw);
                 }
@@ -321,12 +371,12 @@ private:
                         const float ey = (target_cy_ - 240.0f) / 240.0f;
                         yaw_rate = std::clamp(
                             static_cast<float>(kp_yaw * ex + kd_yaw * dex_dt_), -3.0f, 3.0f);
-                        // Mild optical terminal vernier to absorb residual EKF range bias
-                        const float v_lat_trim = std::clamp(3.0f * ex, -3.5f, 3.5f);
+                        // Optical terminal vernier to absorb residual EKF range bias
+                        const float v_lat_trim = std::clamp(4.5f * ex, -5.0f, 5.0f);
                         vn += v_lat_trim * (-std::sin(yaw_ned_));
                         ve += v_lat_trim * std::cos(yaw_ned_);
                         vz_ned = std::clamp(
-                            vz_ned + 4.0f * ey,
+                            vz_ned + 6.0f * ey,
                             -static_cast<float>(max_vz), static_cast<float>(max_vz));
                     } else {
                         const Eigen::Vector3d r_enu = ekf_pos_enu_ - drone_pos_enu_;
@@ -345,7 +395,9 @@ private:
                     has_v_cmd_ = false;
                     sp.position = {NAN, NAN, NAN};
                     sp.velocity = {0.0f, 0.0f, 0.0f};
-                    sp.yawspeed = last_target_side_ * static_cast<float>(search_yaw);
+                    sp.yawspeed = (cue_fresh && has_odom_)
+                        ? cue_yaw_rate()
+                        : last_target_side_ * static_cast<float>(search_yaw);
                 } else {
                     has_v_cmd_ = false;
                     // 3D Optical Proportional Navigation (lateral + vertical LOS-rate lead)
@@ -369,6 +421,13 @@ private:
                     sp.position = {NAN, NAN, NAN};
                     sp.velocity = {vn, ve, vz_ned};
                     sp.yawspeed = yaw_rate;
+                }
+                if (peer_fresh && has_odom_ && std::isfinite(sp.velocity[0])) {
+                    const Eigen::Vector3d v_sep_enu = pursuit_guidance::compute_separation_velocity(
+                        drone_pos_enu_, peer_pos_enu_, sep_radius, max_sep_vel);
+                    sp.velocity[0] += static_cast<float>(v_sep_enu.y());   // N
+                    sp.velocity[1] += static_cast<float>(v_sep_enu.x());   // E
+                    sp.velocity[2] += static_cast<float>(-v_sep_enu.z());  // D
                 }
                 break;
 
@@ -416,6 +475,12 @@ private:
     bool has_ekf_ = false;
     double ekf_std_3d_ = 999.0;
     rclcpp::Time last_ekf_time_;
+    bool has_cue_ = false;
+    bool has_peer_ = false;
+    Eigen::Vector3d cue_pos_enu_ = Eigen::Vector3d::Zero();
+    Eigen::Vector3d peer_pos_enu_ = Eigen::Vector3d::Zero();
+    rclcpp::Time last_cue_time_;
+    rclcpp::Time last_peer_time_;
 
     bool target_detected_ = false;
     float target_cx_ = 320.0f;
@@ -443,6 +508,8 @@ private:
     rclcpp::Subscription<VehicleStatus>::SharedPtr status_sub_;
     rclcpp::Subscription<VehicleOdometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ekf_odom_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr cue_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr peer_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr drone_gt_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr tgt_gt_sub_;
 };

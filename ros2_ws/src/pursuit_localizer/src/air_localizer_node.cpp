@@ -21,6 +21,8 @@ public:
         this->declare_parameter<double>("cam_tx", 0.12);
         this->declare_parameter<double>("cam_ty", 0.0);
         this->declare_parameter<double>("cam_tz", 0.24);
+        this->declare_parameter<double>("spawn_x", 0.0);
+        this->declare_parameter<double>("spawn_y", 0.0);
         this->declare_parameter<double>("spawn_z", 0.05);
         this->declare_parameter<double>("target_span_m", 2.5);
         this->declare_parameter<double>("accel_noise_std", 2.2);
@@ -47,11 +49,13 @@ public:
         drone_odom_sub_ = this->create_subscription<px4_msgs::msg::VehicleOdometry>(
             "/fmu/out/vehicle_odometry", rclcpp::SensorDataQoS(),
             [this](const px4_msgs::msg::VehicleOdometry::SharedPtr msg) {
+                const double spawn_x = this->get_parameter("spawn_x").as_double();
+                const double spawn_y = this->get_parameter("spawn_y").as_double();
                 const double spawn_z = this->get_parameter("spawn_z").as_double();
                 const Eigen::Vector3d p_ned(msg->position[0], msg->position[1], msg->position[2]);
                 const Eigen::Quaterniond q_ned_frd(msg->q[0], msg->q[1], msg->q[2], msg->q[3]);
                 const auto pose_enu = pursuit_localizer::px4_ned_to_enu(
-                    p_ned, q_ned_frd, Eigen::Vector3d(0.0, 0.0, spawn_z));
+                    p_ned, q_ned_frd, Eigen::Vector3d(spawn_x, spawn_y, spawn_z));
                 pose_buf_.push(this->now().seconds(), pose_enu);
                 latest_pose_ = pose_enu;
                 drone_alt_m_ = -msg->position[2];
