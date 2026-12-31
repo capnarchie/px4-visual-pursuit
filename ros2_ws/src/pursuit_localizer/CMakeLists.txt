@@ -33,6 +33,23 @@ target_link_libraries(localizer_node
   Eigen3::Eigen
 )
 
+add_executable(air_localizer_node src/air_localizer_node.cpp)
+target_include_directories(air_localizer_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(air_localizer_node
+  rclcpp::rclcpp
+  ${px4_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${vision_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  Eigen3::Eigen
+)
+
+ament_export_include_directories(include)
+
 install(DIRECTORY include/
   DESTINATION include
 )
@@ -43,6 +60,7 @@ install(DIRECTORY rviz/
 
 install(TARGETS
   localizer_node
+  air_localizer_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -53,6 +71,12 @@ if(BUILD_TESTING)
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   )
   target_link_libraries(test_localizer Eigen3::Eigen)
+
+  ament_add_gtest(test_air_target_ekf test/test_air_target_ekf.cpp)
+  target_include_directories(test_air_target_ekf PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  target_link_libraries(test_air_target_ekf Eigen3::Eigen)
 endif()
 
 ament_package()

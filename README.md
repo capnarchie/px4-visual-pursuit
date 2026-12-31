@@ -1,4 +1,4 @@
-# PX4 Visual Pursuit: Zero-GPS Navigation & Autonomous Terminal Intercept (v2.1)
+# PX4 Visual Pursuit: Zero-GPS Strike (v2.1) & Counter-UAV Air-to-Air Interceptor (v3.0)
 
 [![CI](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml/badge.svg)](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml)
 
@@ -22,6 +22,32 @@ End-to-end **GPS-denied** satellite map-matching and **fixed-camera FPV visual t
 ![Week 3 Baseline Pursuit](docs/media/v0_pursuit.gif)
 
 </details>
+
+---
+
+## Mission Mode 2: Counter-UAV Air-to-Air Interceptor (v3.0)
+
+![v3.0 Counter-UAV Air-to-Air Intercept Demo](docs/media/v3_cuav_demo.gif)
+
+*Autonomous air-to-air intercept of a 3D-weaving `2.5 m` Shahed-style delta-wing UAV (`8.0 m/s`, `±2.0 m/s` vertical weave) achieving a **`1.90 m` 3D `SPLASH!`** direct fuselage collision.*
+
+- **Interceptor & Sensor:** Dedicated baro-locked PX4 airframe `4098_gz_x500_interceptor` with an upward-tilted (`+12° UP`) `105°` FPV camera (`30 Hz`).
+- **Detection:** Fast C++ `sky_detector` combining above-horizon sky-silhouette with below-horizon dark fuselage and orange nosecone masks.
+- **3D State Estimation:** Header-only 6-state ENU **`AirTargetEKF`** fusing monocular bearing rays + wingspan-range (`2.5 m`) with anisotropic covariance, body-rate lag scaling, and chi-square (`d² > 16`) outlier gating (**25/25 `pursuit_localizer` unit tests**).
+- **Guidance (A/B Switchable):** Zero-lag exact 3D collision-course + PN LOS-rate nulling (`guidance_mode:=pn3d`) with mild optical terminal vernier, compared head-to-head against pure optical PN (`guidance_mode:=optical`).
+
+### Monte Carlo Guidance Benchmark (`pn3d` vs `optical`)
+
+![Counter-UAV Guidance Benchmark](docs/media/cuav_pn3d_vs_optical.png)
+
+| Scenario | Speed / Vz | Mode | SPLASH | Min 3D Miss (m) | Time (s) | EKF RMSE (m) |
+|---|---:|---|:---:|---:|---:|---:|
+| Nominal Weave | 8.0 / ±2.0 m/s | `pn3d` | YES | 2.44 | 20.5 | 14.58 |
+| Nominal Weave | 8.0 / ±2.0 m/s | `optical` | YES | 2.49 | 18.1 | 11.54 |
+| Fast Crossing | 11.0 / ±2.0 m/s | `pn3d` | NO | 16.70 | DNF | 17.89 |
+| Fast Crossing | 11.0 / ±2.0 m/s | `optical` | NO | 5.40 | DNF | 23.33 |
+| Aggressive 3D Weave | 9.5 / ±3.5 m/s | `pn3d` | NO | 6.00 | DNF | 18.29 |
+| Aggressive 3D Weave | 9.5 / ±3.5 m/s | `optical` | NO | 7.40 | DNF | 11.55 |
 
 ---
 
@@ -64,7 +90,7 @@ End-to-end **GPS-denied** satellite map-matching and **fixed-camera FPV visual t
 | **Tracker (`pursuit_tracker`)** | Unit tests (`colcon test`) | **19 / 19 passing** *(SORT + CMC + CSRT + HSV Re-ID)* |
 | **CPU Offload During Lock** | YOLO throttle via `/tracker/csrt_locked` | **~11 FPS → 2.0 FPS** while CSRT runs independently at up to 60 Hz |
 | **Seamless Aerial Intercept** | Full uncut 6.11 km mission | **`24.7 m` aerial lock → direct-hit `IMPACT!`** (`0` drops, `0` ID switches) |
-| **Localization (`pursuit_localizer`)** | Unit tests (`colcon test`) | **3 / 3 passing** (`0.16–1.50 m` live error on moving car) |
+| **Localization (`pursuit_localizer`)** | Unit tests (`colcon test`) | **25 / 25 passing** *(4-state ground EKF + 6-state 3D air-to-air EKF & PN3D)* |
 | **Guidance (v1.0 PN vs IBVS)** | 6 arena trials (`4.5 m` alt) | **100.0% success / 0 crashes** *(both modes)* |
 
 ---
@@ -104,6 +130,19 @@ ros2 launch pursuit_bringup mission_kehra.launch.py mission_range:=full headless
 # Terminal 2 (streams straight to H.264 MP4, auto-triggers dive)
 python3 tools/record_mission_control.py docs/media/v2_kehra_demo.mp4 \
   --gif docs/media/v2_kehra_demo.gif --fps 20 --auto-dive-after-s 1.0 --post-handoff-s 22
+```
+
+### Run v3.0 Counter-UAV Air-to-Air Interceptor
+```bash
+source /opt/ros/kilted/setup.bash && source ros2_ws/install/setup.bash
+# Default 6-state 3D EKF + zero-lag 3D collision-course PN (or guidance_mode:=optical)
+ros2 launch pursuit_bringup cuav_intercept.launch.py guidance_mode:=pn3d
+
+# Re-run automated 6-trial Monte Carlo benchmark (CSV + chart)
+python3 tools/monte_carlo_cuav.py
+
+# Record zero-rosbag 2x2 1080p C-UAV demo MP4 + GIF
+python3 tools/record_cuav_demo.py docs/media/v3_cuav_demo.mp4 --gif docs/media/v3_cuav_demo.gif
 ```
 
 ### Run v1.0 Fuel Arena Stack & Clean Shutdown

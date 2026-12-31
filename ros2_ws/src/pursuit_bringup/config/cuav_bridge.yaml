@@ -1,0 +1,50 @@
+# Bridge configuration for v3.0 Counter-UAV Air-to-Air Interceptor
+
+# 1. Forward Upward-Tilted (+12 deg) Interceptor FPV Camera
+- ros_topic_name: "/camera/image_raw"
+  gz_topic_name: "/camera"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+
+# 2. Forward Camera Info
+- ros_topic_name: "/camera/camera_info"
+  gz_topic_name: "/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+
+# 3. 3rd-Person Chase Camera
+- ros_topic_name: "/chase_camera/image_raw"
+  gz_topic_name: "/chase_camera"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+
+# 4. Aerial Shahed Target Velocity Control (ROS 2 -> Gazebo)
+- ros_topic_name: "/aerial_target/cmd_vel"
+  gz_topic_name: "/aerial_target/cmd_vel"
+  ros_type_name: "geometry_msgs/msg/Twist"
+  gz_type_name: "gz.msgs.Twist"
+  direction: ROS_TO_GZ
+
+# 5. Aerial Shahed Target Ground-Truth Pose (eval-only)
+- ros_topic_name: "/aerial_target/ground_truth/pose"
+  gz_topic_name: "/aerial_target/pose"
+  ros_type_name: "geometry_msgs/msg/PoseStamped"
+  gz_type_name: "gz.msgs.Pose"
+  direction: GZ_TO_ROS
+
+# 6. Interceptor Drone Ground-Truth Pose (eval-only)
+- ros_topic_name: "/drone/ground_truth/pose"
+  gz_topic_name: "/drone/gt_pose"
+  ros_type_name: "geometry_msgs/msg/PoseStamped"
+  gz_type_name: "gz.msgs.Pose"
+  direction: GZ_TO_ROS
+
+# 7. Simulation Clock
+- ros_topic_name: "/clock"
+  gz_topic_name: "/clock"
+  ros_type_name: "rosgraph_msgs/msg/Clock"
+  gz_type_name: "gz.msgs.Clock"
+  direction: GZ_TO_ROS

@@ -19,4 +19,10 @@ install(TARGETS
   DESTINATION lib/${PROJECT_NAME}
 )
 
+install(PROGRAMS
+  pursuit_target_driver/aerial_target_driver.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME aerial_target_driver
+)
+
 ament_package()

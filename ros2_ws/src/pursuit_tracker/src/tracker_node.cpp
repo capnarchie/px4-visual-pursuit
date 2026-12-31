@@ -222,7 +222,7 @@ private:
             cv::Point(10, h - 7),
             cv::FONT_HERSHEY_SIMPLEX, 0.46, cv::Scalar(200, 200, 200), 1);
 
-        if (gstate == "DIVE") {
+        if (gstate == "DIVE" || gstate == "INTERCEPT_3D") {
             const cv::Scalar red(40, 40, 255);
             const int len = 36;
             const int pad = 16;
@@ -235,16 +235,22 @@ private:
             cv::line(vis, {w - pad, h - 32}, {w - pad - len, h - 32}, red, 3);
             cv::line(vis, {w - pad, h - 32}, {w - pad, h - 32 - len}, red, 3);
             if (((hud_frame_count_ / 10) % 2) == 0) {
+                const char *banner = (gstate == "INTERCEPT_3D")
+                    ? "3D INTERCEPT ACTIVE"
+                    : "TERMINAL DIVE ACTIVE";
                 cv::rectangle(vis, cv::Rect(w / 2 - 140, 40, 280, 28), cv::Scalar(0, 0, 180), -1);
                 cv::putText(
-                    vis, "TERMINAL DIVE ACTIVE",
+                    vis, banner,
                     cv::Point(w / 2 - 122, 60),
                     cv::FONT_HERSHEY_SIMPLEX, 0.62, cv::Scalar(255, 255, 255), 2);
             }
-        } else if (gstate == "IMPACT") {
+        } else if (gstate == "IMPACT" || gstate == "SPLASH") {
+            const char *banner = (gstate == "SPLASH")
+                ? "*** SPLASH! TARGET DESTROYED ***"
+                : "*** IMPACT! (Press D to reset) ***";
             cv::rectangle(vis, cv::Rect(w / 2 - 210, h / 2 - 26, 420, 46), cv::Scalar(0, 0, 200), -1);
             cv::putText(
-                vis, "*** IMPACT! (Press D to reset) ***",
+                vis, banner,
                 cv::Point(w / 2 - 196, h / 2 + 5),
                 cv::FONT_HERSHEY_SIMPLEX, 0.66, cv::Scalar(255, 255, 255), 2);
         }

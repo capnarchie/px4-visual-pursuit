@@ -13,6 +13,8 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(pursuit_localizer REQUIRED)
+find_package(Eigen3 REQUIRED)
 
 add_executable(guidance_node src/guidance_node.cpp)
 ament_target_dependencies(guidance_node
@@ -25,8 +27,21 @@ ament_target_dependencies(guidance_node
   std_msgs
 )
 
+add_executable(cuav_interceptor_node src/cuav_interceptor_node.cpp)
+ament_target_dependencies(cuav_interceptor_node
+  rclcpp
+  vision_msgs
+  px4_msgs
+  geometry_msgs
+  nav_msgs
+  std_msgs
+  pursuit_localizer
+)
+target_link_libraries(cuav_interceptor_node Eigen3::Eigen)
+
 install(TARGETS
   guidance_node
+  cuav_interceptor_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -1,0 +1,7 @@
+scenario,target_speed,vz_amp,mode,splash,min_miss_3d_m,time_to_splash_s,ekf_rmse_3d_m
+Nominal Weave,8.0,2.0,pn3d,True,2.44,20.5,14.58
+Nominal Weave,8.0,2.0,optical,True,2.49,18.1,11.54
+Fast Crossing,11.0,2.0,pn3d,False,16.7,-1.0,17.89
+Fast Crossing,11.0,2.0,optical,False,5.4,-1.0,23.33
+Aggressive 3D Weave,9.5,3.5,pn3d,False,6.0,-1.0,18.29
+Aggressive 3D Weave,9.5,3.5,optical,False,7.4,-1.0,11.55

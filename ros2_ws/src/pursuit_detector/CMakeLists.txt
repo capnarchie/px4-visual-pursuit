@@ -36,9 +36,20 @@ ament_target_dependencies(yolo_detector
 )
 target_link_libraries(yolo_detector ${OpenCV_LIBRARIES} openvino::runtime)
 
+# Executable: sky_detector (v3.0 Counter-UAV sky-silhouette detector)
+add_executable(sky_detector src/sky_detector.cpp)
+ament_target_dependencies(sky_detector
+  rclcpp
+  sensor_msgs
+  vision_msgs
+  cv_bridge
+)
+target_link_libraries(sky_detector ${OpenCV_LIBRARIES})
+
 install(TARGETS
   color_detector
   yolo_detector
+  sky_detector
   DESTINATION lib/${PROJECT_NAME}
 )
 
