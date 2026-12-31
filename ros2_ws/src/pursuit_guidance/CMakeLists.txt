@@ -15,6 +15,8 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(pursuit_localizer REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(OpenCV REQUIRED)
+find_package(cv_bridge REQUIRED)
 
 add_executable(guidance_node src/guidance_node.cpp)
 ament_target_dependencies(guidance_node
@@ -56,6 +58,21 @@ ament_target_dependencies(swarm_coordinator_node
 )
 target_link_libraries(swarm_coordinator_node Eigen3::Eigen)
 
+add_executable(noe_pilot_node src/noe_pilot_node.cpp)
+target_include_directories(noe_pilot_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+ament_target_dependencies(noe_pilot_node
+  rclcpp
+  px4_msgs
+  geometry_msgs
+  sensor_msgs
+  std_msgs
+  cv_bridge
+)
+target_link_libraries(noe_pilot_node Eigen3::Eigen ${OpenCV_LIBS})
+
 ament_export_include_directories(include)
 
 install(DIRECTORY include/
@@ -66,6 +83,7 @@ install(TARGETS
   guidance_node
   cuav_interceptor_node
   swarm_coordinator_node
+  noe_pilot_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -76,6 +94,12 @@ if(BUILD_TESTING)
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   )
   target_link_libraries(test_swarm_allocator Eigen3::Eigen)
+
+  ament_add_gtest(test_noe_optical_flow test/test_noe_optical_flow.cpp)
+  target_include_directories(test_noe_optical_flow PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  target_link_libraries(test_noe_optical_flow Eigen3::Eigen ${OpenCV_LIBS})
 endif()
 
 ament_package()

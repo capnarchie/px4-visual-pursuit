@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sdf version="1.9">
+  <world name="noe_corridor">
+    <physics type="ode">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>250</real_time_update_rate>
+    </physics>
+
+    <plugin name="gz::sim::systems::Physics" filename="gz-sim-physics-system"/>
+    <plugin name="gz::sim::systems::UserCommands" filename="gz-sim-user-commands-system"/>
+    <plugin name="gz::sim::systems::SceneBroadcaster" filename="gz-sim-scene-broadcaster-system"/>
+    <plugin name="gz::sim::systems::Contact" filename="gz-sim-contact-system"/>
+    <plugin name="gz::sim::systems::Imu" filename="gz-sim-imu-system"/>
+    <plugin name="gz::sim::systems::AirPressure" filename="gz-sim-air-pressure-system"/>
+    <plugin name="gz::sim::systems::Magnetometer" filename="gz-sim-magnetometer-system"/>
+    <plugin name="gz::sim::systems::ApplyLinkWrench" filename="gz-sim-apply-link-wrench-system"/>
+    <plugin name="gz::sim::systems::NavSat" filename="gz-sim-navsat-system"/>
+    <plugin name="gz::sim::systems::Sensors" filename="gz-sim-sensors-system">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+
+    <gravity>0 0 -9.8</gravity>
+    <magnetic_field>0 2.38e-05 -4.2e-05</magnetic_field>
+    <atmosphere type="adiabatic"/>
+
+    <scene>
+      <grid>false</grid>
+      <ambient>0.65 0.70 0.76 1</ambient>
+      <background>0.66 0.78 0.92 1</background>
+      <shadows>false</shadows>
+    </scene>
+
+    <light name="sun" type="directional">
+      <pose>0 0 300 0 0 0</pose>
+      <cast_shadows>false</cast_shadows>
+      <intensity>1.1</intensity>
+      <direction>0.35 0.25 -0.88</direction>
+      <diffuse>0.95 0.94 0.90 1</diffuse>
+      <specular>0.15 0.15 0.15 1</specular>
+    </light>
+
+    <!-- Steppe ground -->
+    <model name="steppe_ground">
+      <static>true</static>
+      <link name="link">
+        <collision name="c"><geometry><plane><normal>0 0 1</normal><size>1000 1000</size></plane></geometry></collision>
+        <visual name="v">
+          <geometry><plane><normal>0 0 1</normal><size>1000 1000</size></plane></geometry>
+          <material><ambient>0.30 0.40 0.22 1</ambient><diffuse>0.36 0.48 0.25 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Obstacle #1: Center concrete ruin pillar (guaranteed hit if avoidance OFF) -->
+    <model name="pillar_1">
+      <static>true</static><pose>24 0 5.5 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><geometry><box><size>3.2 3.2 11.0</size></box></geometry></collision>
+        <visual name="base"><geometry><box><size>3.2 3.2 11.0</size></box></geometry>
+          <material><ambient>0.35 0.34 0.32 1</ambient><diffuse>0.46 0.44 0.40 1</diffuse></material></visual>
+        <visual name="band1"><pose>0 0 -1.0 0 0 0</pose><geometry><box><size>3.35 3.35 1.8</size></box></geometry>
+          <material><ambient>0.18 0.18 0.18 1</ambient><diffuse>0.22 0.22 0.22 1</diffuse></material></visual>
+        <visual name="band2"><pose>0 0 2.0 0 0 0</pose><geometry><box><size>3.35 3.35 1.4</size></box></geometry>
+          <material><ambient>0.72 0.70 0.64 1</ambient><diffuse>0.82 0.79 0.72 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- Gate 2 (x=46): South pine + North concrete ruin -->
+    <model name="tree_2s">
+      <static>true</static><pose>46 -5.5 0 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>1.6</radius><length>11.0</length></cylinder></geometry></collision>
+        <visual name="trunk"><pose>0 0 3.0 0 0 0</pose><geometry><cylinder><radius>0.75</radius><length>6.0</length></cylinder></geometry>
+          <material><ambient>0.22 0.14 0.08 1</ambient><diffuse>0.30 0.19 0.10 1</diffuse></material></visual>
+        <visual name="crown1"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>3.0</radius><length>3.0</length></cylinder></geometry>
+          <material><ambient>0.10 0.26 0.10 1</ambient><diffuse>0.14 0.34 0.12 1</diffuse></material></visual>
+        <visual name="crown2"><pose>0 0 8.2 0 0 0</pose><geometry><cylinder><radius>2.0</radius><length>3.0</length></cylinder></geometry>
+          <material><ambient>0.16 0.36 0.12 1</ambient><diffuse>0.22 0.46 0.16 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="pillar_2n">
+      <static>true</static><pose>46 9.0 5.5 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><geometry><box><size>3.4 3.4 11.0</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>3.4 3.4 11.0</size></box></geometry>
+          <material><ambient>0.38 0.36 0.33 1</ambient><diffuse>0.48 0.46 0.42 1</diffuse></material></visual>
+        <visual name="b"><pose>0 0 -0.5 0 0 0</pose><geometry><box><size>3.55 3.55 2.0</size></box></geometry>
+          <material><ambient>0.16 0.16 0.16 1</ambient><diffuse>0.20 0.20 0.20 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- Gate 3 (x=68): North pine + South ruin -->
+    <model name="tree_3n">
+      <static>true</static><pose>68 3.5 0 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>1.6</radius><length>11.0</length></cylinder></geometry></collision>
+        <visual name="trunk"><pose>0 0 3.0 0 0 0</pose><geometry><cylinder><radius>0.75</radius><length>6.0</length></cylinder></geometry>
+          <material><ambient>0.22 0.14 0.08 1</ambient><diffuse>0.30 0.19 0.10 1</diffuse></material></visual>
+        <visual name="crown1"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>3.0</radius><length>3.0</length></cylinder></geometry>
+          <material><ambient>0.10 0.26 0.10 1</ambient><diffuse>0.14 0.34 0.12 1</diffuse></material></visual>
+        <visual name="crown2"><pose>0 0 8.2 0 0 0</pose><geometry><cylinder><radius>2.0</radius><length>3.0</length></cylinder></geometry>
+          <material><ambient>0.16 0.36 0.12 1</ambient><diffuse>0.22 0.46 0.16 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="pillar_3s">
+      <static>true</static><pose>68 -9.5 5.5 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><geometry><box><size>3.4 3.4 11.0</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>3.4 3.4 11.0</size></box></geometry>
+          <material><ambient>0.38 0.36 0.33 1</ambient><diffuse>0.48 0.46 0.42 1</diffuse></material></visual>
+        <visual name="b"><pose>0 0 -0.5 0 0 0</pose><geometry><box><size>3.55 3.55 2.0</size></box></geometry>
+          <material><ambient>0.16 0.16 0.16 1</ambient><diffuse>0.20 0.20 0.20 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- Gate 4 (x=92): Center-south concrete ruin + North pine -->
+    <model name="pillar_4s">
+      <static>true</static><pose>92 -2.5 5.5 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><geometry><box><size>3.2 3.2 11.0</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>3.2 3.2 11.0</size></box></geometry>
+          <material><ambient>0.36 0.35 0.32 1</ambient><diffuse>0.48 0.45 0.40 1</diffuse></material></visual>
+        <visual name="b"><pose>0 0 -0.5 0 0 0</pose><geometry><box><size>3.35 3.35 1.8</size></box></geometry>
+          <material><ambient>0.16 0.16 0.16 1</ambient><diffuse>0.20 0.20 0.20 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="tree_4n">
+      <static>true</static><pose>92 10.0 0 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>1.6</radius><length>11.0</length></cylinder></geometry></collision>
+        <visual name="trunk"><pose>0 0 3.0 0 0 0</pose><geometry><cylinder><radius>0.75</radius><length>6.0</length></cylinder></geometry>
+          <material><ambient>0.22 0.14 0.08 1</ambient><diffuse>0.30 0.19 0.10 1</diffuse></material></visual>
+        <visual name="crown1"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>3.0</radius><length>3.0</length></cylinder></geometry>
+          <material><ambient>0.10 0.26 0.10 1</ambient><diffuse>0.14 0.34 0.12 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- Gate 5 (x=116): Narrow final treeline opening -->
+    <model name="tree_5c">
+      <static>true</static><pose>116 1.0 0 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>1.5</radius><length>11.0</length></cylinder></geometry></collision>
+        <visual name="trunk"><pose>0 0 3.0 0 0 0</pose><geometry><cylinder><radius>0.7</radius><length>6.0</length></cylinder></geometry>
+          <material><ambient>0.22 0.14 0.08 1</ambient><diffuse>0.30 0.19 0.10 1</diffuse></material></visual>
+        <visual name="crown1"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>2.8</radius><length>3.0</length></cylinder></geometry>
+          <material><ambient>0.10 0.26 0.10 1</ambient><diffuse>0.14 0.34 0.12 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="tree_5s">
+      <static>true</static><pose>116 -10.5 0 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>1.6</radius><length>11.0</length></cylinder></geometry></collision>
+        <visual name="trunk"><pose>0 0 3.0 0 0 0</pose><geometry><cylinder><radius>0.75</radius><length>6.0</length></cylinder></geometry>
+          <material><ambient>0.22 0.14 0.08 1</ambient><diffuse>0.30 0.19 0.10 1</diffuse></material></visual>
+        <visual name="crown1"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>3.0</radius><length>3.0</length></cylinder></geometry>
+          <material><ambient>0.10 0.26 0.10 1</ambient><diffuse>0.14 0.34 0.12 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="tree_5n">
+      <static>true</static><pose>116 12.0 0 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>1.6</radius><length>11.0</length></cylinder></geometry></collision>
+        <visual name="trunk"><pose>0 0 3.0 0 0 0</pose><geometry><cylinder><radius>0.75</radius><length>6.0</length></cylinder></geometry>
+          <material><ambient>0.22 0.14 0.08 1</ambient><diffuse>0.30 0.19 0.10 1</diffuse></material></visual>
+        <visual name="crown1"><pose>0 0 5.5 0 0 0</pose><geometry><cylinder><radius>3.0</radius><length>3.0</length></cylinder></geometry>
+          <material><ambient>0.10 0.26 0.10 1</ambient><diffuse>0.14 0.34 0.12 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- Red Strike Target Vehicle in the clearing at (152, 0, 0.9) -->
+    <model name="strike_target">
+      <static>true</static><pose>152 0 0.9 0 0 0</pose>
+      <link name="l">
+        <collision name="c"><geometry><box><size>4.2 2.0 1.8</size></box></geometry></collision>
+        <visual name="body"><geometry><box><size>4.2 2.0 1.8</size></box></geometry>
+          <material><ambient>0.85 0.10 0.10 1</ambient><diffuse>0.95 0.12 0.12 1</diffuse></material></visual>
+        <visual name="cab"><pose>0.6 0 1.15 0 0 0</pose><geometry><box><size>2.2 1.8 0.8</size></box></geometry>
+          <material><ambient>0.75 0.08 0.08 1</ambient><diffuse>0.88 0.10 0.10 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- Friendly NOE FPV Strike Drone (facing +X East down corridor) -->
+    <include>
+      <uri>model://x500_noe</uri>
+      <name>x500_noe_0</name>
+      <pose>0 0 0.05 0 0 0</pose>
+    </include>
+  </world>
+</sdf>
