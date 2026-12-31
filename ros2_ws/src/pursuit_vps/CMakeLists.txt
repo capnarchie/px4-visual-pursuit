@@ -29,7 +29,11 @@ add_executable(mission_node src/mission_node.cpp)
 ament_target_dependencies(mission_node
   rclcpp px4_msgs geometry_msgs std_msgs)
 
-install(TARGETS vps_node mission_node
+add_executable(ew_spoof_node src/ew_spoof_node.cpp)
+ament_target_dependencies(ew_spoof_node
+  rclcpp geometry_msgs std_msgs)
+
+install(TARGETS vps_node mission_node ew_spoof_node
   DESTINATION lib/${PROJECT_NAME})
 
 install(DIRECTORY include/
@@ -40,6 +44,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_vps test/test_vps.cpp)
   target_include_directories(test_vps PRIVATE include ${EIGEN3_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS})
   target_link_libraries(test_vps ${OpenCV_LIBRARIES})
+
+  ament_add_gtest(test_gnss_integrity test/test_gnss_integrity.cpp)
+  target_include_directories(test_gnss_integrity PRIVATE include ${EIGEN3_INCLUDE_DIR})
 endif()
 
 ament_package()

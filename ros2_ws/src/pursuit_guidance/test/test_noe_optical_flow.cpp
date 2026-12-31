@@ -89,4 +89,28 @@ TEST(NoeOpticalFlowTest, StabilizeHorizonLevelsRolledFrame)
     EXPECT_LE(std::abs(y_left - y_right), 2);
 }
 
+TEST(NoeOpticalFlowTest, DuskOvercastOpenCorridorZeroSteer)
+{
+    for (const auto &sky_bgr : {cv::Scalar(165, 165, 168), cv::Scalar(135, 128, 155), cv::Scalar(168, 178, 182)}) {
+        cv::Mat frame(120, 160, CV_8UC3, cv::Scalar(65, 82, 62));
+        cv::rectangle(frame, cv::Rect(0, 0, 160, 60), sky_bgr, -1);
+        const auto res = pursuit_guidance::compute_noe_avoidance(frame, frame, 0.0, 0.05, 61.4, 0.65);
+        EXPECT_LT(std::abs(res.steer_lat_cmd), 0.05);
+        EXPECT_FALSE(res.avoid_active);
+    }
+}
+
+TEST(NoeOpticalFlowTest, DuskOvercastObstacleTriggersAvoidance)
+{
+    cv::Mat prev(120, 160, CV_8UC3, cv::Scalar(65, 82, 62));
+    cv::rectangle(prev, cv::Rect(0, 0, 160, 60), cv::Scalar(165, 165, 168), -1);
+    cv::Mat curr = prev.clone();
+    draw_textured_pillar(prev, cv::Rect(62, 18, 36, 42), 5);
+    draw_textured_pillar(curr, cv::Rect(52, 14, 56, 46), 5);
+
+    const auto res = pursuit_guidance::compute_noe_avoidance(prev, curr, 0.0, 0.05, 61.4, 0.65);
+    EXPECT_TRUE(res.avoid_active);
+    EXPECT_GT(res.center_threat, 0.65);
+}
+
 }  // namespace

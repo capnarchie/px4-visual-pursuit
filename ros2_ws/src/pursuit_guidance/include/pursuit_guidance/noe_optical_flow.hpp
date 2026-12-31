@@ -96,6 +96,37 @@ inline NoeFlowResult compute_noe_avoidance(
     const double u_rot = fx_small * yaw_rate_rad_s * std::clamp(dt_s, 0.01, 0.15);
     const bool is_bgr = (curr_stab_bgr.channels() == 3);
 
+    // Illumination-adaptive sky model: sample top sky strip medians so dusk, overcast,
+    // and foggy skies are recognized cleanly without hardcoding daylight blue.
+    int sky_b = 230, sky_g = 205, sky_r = 180;
+    bool has_adaptive_sky = false;
+    if (is_bgr) {
+        const int strip_h = std::max(6, H / 10);
+        std::vector<uchar> bs, gs, rs;
+        bs.reserve(static_cast<std::size_t>(strip_h * W / 2));
+        gs.reserve(bs.capacity());
+        rs.reserve(bs.capacity());
+        for (int y = 0; y < strip_h; ++y) {
+            const cv::Vec3b *brow = curr_stab_bgr.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < W; x += 2) {
+                bs.push_back(brow[x][0]);
+                gs.push_back(brow[x][1]);
+                rs.push_back(brow[x][2]);
+            }
+        }
+        if (!bs.empty()) {
+            const std::size_t p75 = static_cast<std::size_t>(0.75 * (bs.size() - 1));
+            std::nth_element(bs.begin(), bs.begin() + static_cast<long>(p75), bs.end());
+            std::nth_element(gs.begin(), gs.begin() + static_cast<long>(p75), gs.end());
+            std::nth_element(rs.begin(), rs.begin() + static_cast<long>(p75), rs.end());
+            sky_b = bs[p75];
+            sky_g = gs[p75];
+            sky_r = rs[p75];
+            has_adaptive_sky = ((sky_b + sky_g + sky_r) >= 210);
+        }
+    }
+    const int sky_lum = (sky_b + sky_g + sky_r) / 3;
+
     double sum_fx_left = 0.0, sum_fx_right = 0.0;
     int cnt_left = 0, cnt_right = 0;
 
@@ -115,9 +146,14 @@ inline NoeFlowResult compute_noe_avoidance(
                 bool is_obstacle = true;
                 if (brow != nullptr) {
                     const int B = brow[x][0];
+                    const int G = brow[x][1];
                     const int R = brow[x][2];
-                    const bool is_sky = (B >= 185 && (B - R) >= 18);
-                    is_obstacle = !is_sky;
+                    const bool is_daylight_sky = (B >= 185 && (B - R) >= 18);
+                    const int lum = (B + G + R) / 3;
+                    const int color_dist = std::abs(B - sky_b) + std::abs(G - sky_g) + std::abs(R - sky_r);
+                    const bool is_adaptive_sky =
+                        has_adaptive_sky && (color_dist <= 45) && (std::abs(lum - sky_lum) <= 22);
+                    is_obstacle = !(is_daylight_sky || is_adaptive_sky);
                 }
                 if (y < y1_occ) {
                     tot_occ_px++;

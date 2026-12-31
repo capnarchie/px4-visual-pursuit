@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AEGIS // Autonomy GCS &amp; Qualification</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark"></div>
+      <div>
+        <div class="brand-title">AEGIS <span class="muted">//</span> AUTONOMY GCS</div>
+        <div class="brand-sub">Visual Pursuit · Counter-UAV · Swarm · NOE · EW Guard</div>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="live">LIVE OPS</button>
+      <button class="tab" data-tab="qual">QUALIFICATION</button>
+      <button class="tab" data-tab="replays">REPLAYS</button>
+    </nav>
+
+    <div class="controls">
+      <span id="conn-pill" class="pill pill-dim">OFFLINE</span>
+      <span id="mode-pill" class="pill pill-cyan">STANDBY</span>
+      <select id="mission-select" title="Select mission mode">
+        <option value="demo">Demo Simulation</option>
+        <option value="v5_noe">v5.0 NOE Avoidance</option>
+        <option value="v3_cuav">v3.0 C-UAV Intercept</option>
+        <option value="v4_swarm">v4.0 2v2 Swarm</option>
+        <option value="v2_kehra">v2.1 Kehra Zero-GPS</option>
+        <option value="v6_ew">v6.0 EW Spoof Guard</option>
+      </select>
+      <button id="btn-launch" class="btn btn-primary">LAUNCH</button>
+      <button id="btn-stop" class="btn btn-danger">STOP</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- TAB 1: LIVE OPS -->
+    <section id="tab-live" class="tab-panel active">
+      <div class="live-grid">
+        <div class="card video-card">
+          <div class="card-head">
+            <div class="feed-pills" id="feed-pills">
+              <button class="feed-pill active" data-feed="auto">AUTO</button>
+              <button class="feed-pill" data-feed="tracker">TRACKER</button>
+              <button class="feed-pill" data-feed="noe">NOE FLOW</button>
+              <button class="feed-pill" data-feed="vps">SAT-VPS</button>
+              <button class="feed-pill" data-feed="chase">CHASE</button>
+              <button class="feed-pill" data-feed="uav1">UAV-1</button>
+              <button class="feed-pill" data-feed="uav2">UAV-2</button>
+            </div>
+            <div class="head-actions">
+              <button id="btn-hud" class="btn btn-sm btn-active">CLEAN HUD: ON</button>
+              <span id="feed-fps" class="mono muted">-- FPS</span>
+            </div>
+          </div>
+          <div class="video-wrap">
+            <img id="live-video" src="/video/auto?hud=1" alt="Live tactical feed" />
+            <div id="alert-strip" class="alert-strip hidden"></div>
+          </div>
+          <div class="video-foot">
+            <span class="mono">STATE: <strong id="state-val" class="accent-cyan">STANDBY</strong></span>
+            <span class="mono">NAV: <strong id="nav-val">GNSS</strong></span>
+            <span class="mono">EW: <strong id="ew-val" class="accent-emerald">NOMINAL</strong></span>
+            <span class="mono">RUNNER: <strong id="runner-val" class="muted">IDLE</strong></span>
+          </div>
+        </div>
+
+        <div class="side-col">
+          <div class="card radar-card">
+            <div class="card-head">
+              <span class="card-title">TACTICAL RADAR <span class="muted">(ENU)</span></span>
+              <div class="head-actions">
+                <button id="btn-follow" class="btn btn-sm btn-active">FOLLOW</button>
+                <button id="btn-reset-view" class="btn btn-sm">RESET</button>
+              </div>
+            </div>
+            <canvas id="radar-canvas"></canvas>
+            <div class="radar-legend">
+              <span><i class="dot dot-own"></i>Ownship</span>
+              <span><i class="dot dot-peer"></i>UAV-2</span>
+              <span><i class="dot dot-tgt"></i>Target GT</span>
+              <span><i class="dot dot-ekf"></i>EKF Est</span>
+              <span><i class="dot dot-gnss"></i>GNSS Spoof</span>
+            </div>
+          </div>
+
+          <div class="card deck-card">
+            <div class="deck-top">
+              <div class="horizon-box">
+                <svg id="horizon-svg" viewBox="0 0 160 160" width="136" height="136" aria-label="Artificial horizon">
+                  <defs>
+                    <clipPath id="adi-clip"><circle cx="80" cy="80" r="68"/></clipPath>
+                  </defs>
+                  <circle cx="80" cy="80" r="71" fill="#0b1220" stroke="#29384e" stroke-width="2"/>
+                  <g clip-path="url(#adi-clip)">
+                    <g id="adi-gimbal" transform="translate(80,80)">
+                      <rect x="-140" y="-140" width="280" height="140" fill="#173352"/>
+                      <rect x="-140" y="0" width="280" height="140" fill="#2c2419"/>
+                      <line x1="-140" y1="0" x2="140" y2="0" stroke="#38bdf8" stroke-width="2"/>
+                      <line x1="-28" y1="-20" x2="28" y2="-20" stroke="#94a3b8" stroke-width="1"/>
+                      <line x1="-18" y1="-10" x2="18" y2="-10" stroke="#94a3b8" stroke-width="1"/>
+                      <line x1="-18" y1="10" x2="18" y2="10" stroke="#94a3b8" stroke-width="1"/>
+                      <line x1="-28" y1="20" x2="28" y2="20" stroke="#94a3b8" stroke-width="1"/>
+                    </g>
+                  </g>
+                  <line x1="48" y1="80" x2="70" y2="80" stroke="#f59e0b" stroke-width="2.5"/>
+                  <line x1="90" y1="80" x2="112" y2="80" stroke="#f59e0b" stroke-width="2.5"/>
+                  <circle cx="80" cy="80" r="3" fill="#f59e0b"/>
+                  <text id="adi-hdg" x="80" y="24" text-anchor="middle" fill="#e2e8f0" font-size="11" font-family="monospace" font-weight="bold">000°</text>
+                </svg>
+              </div>
+              <div class="kpi-mini-grid">
+                <div class="kpi-mini"><span class="lbl">SPEED</span><span id="kpi-spd" class="val">0.0</span><span class="unit">m/s</span></div>
+                <div class="kpi-mini"><span class="lbl">ALT AGL</span><span id="kpi-alt" class="val">0.0</span><span class="unit">m</span></div>
+                <div class="kpi-mini"><span class="lbl">RANGE</span><span id="kpi-rng" class="val">--.-</span><span class="unit">m</span></div>
+                <div class="kpi-mini"><span class="lbl">HEADING</span><span id="kpi-yaw" class="val">000</span><span class="unit">deg</span></div>
+              </div>
+            </div>
+            <div class="event-head">EVENT LOG</div>
+            <ul id="event-log" class="event-log"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: QUALIFICATION -->
+    <section id="tab-qual" class="tab-panel">
+      <div class="qual-summary">
+        <div class="kpi-card"><span class="lbl">TOTAL TRIALS</span><strong id="q-total">0</strong><span id="q-tiers" class="muted mono" style="font-size:10px">Tier-1: -- · Tier-2: --</span></div>
+        <div class="kpi-card"><span class="lbl">OVERALL PASS RATE</span><strong id="q-rate" class="accent-emerald">0%</strong></div>
+        <div class="kpi-card"><span class="lbl">MODES QUALIFIED</span><strong id="q-modes" class="accent-cyan">0 / 5</strong></div>
+        <div class="kpi-card"><span class="lbl">LAST CHECK</span><strong id="q-last" class="mono muted" style="font-size:14px">--:--:--</strong></div>
+        <div class="qual-actions">
+          <button id="btn-run-qual" class="btn btn-primary">RUN 500-TRIAL SUITE</button>
+          <button id="btn-refresh-qual" class="btn">REFRESH</button>
+        </div>
+      </div>
+
+      <div id="qual-progress-wrap" class="progress-wrap hidden">
+        <div class="progress-bar"><div id="qual-progress-fill" class="progress-fill"></div></div>
+        <span id="qual-progress-msg" class="mono muted">Running...</span>
+      </div>
+
+      <div id="mode-cards" class="mode-cards"></div>
+
+      <div class="qual-lower">
+        <div class="card chart-card">
+          <div class="card-head"><span class="card-title">PASS RATE BY MODE (90% GATE)</span></div>
+          <canvas id="qual-chart" height="210"></canvas>
+        </div>
+
+        <div class="card table-card">
+          <div class="card-head">
+            <span class="card-title">TRIAL RESULTS</span>
+            <div class="head-actions">
+              <input id="qual-search" type="search" placeholder="Search scenario..." style="background:#141d2d;color:#e2e8f0;border:1px solid #1e2c42;border-radius:6px;padding:5px 8px;font-size:11px;width:130px" />
+              <select id="qual-filter-tier">
+                <option value="">All Tiers</option>
+                <option value="Tier-1 SIL">Tier-1 SIL</option>
+                <option value="Tier-2 PX4+GZ">Tier-2 PX4+GZ</option>
+              </select>
+              <select id="qual-filter-mode">
+                <option value="">All Modes</option>
+              </select>
+              <select id="qual-filter-status">
+                <option value="">All Status</option>
+                <option value="PASS">PASS Only</option>
+                <option value="FAIL">FAIL Only</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tier</th>
+                  <th>Mode</th>
+                  <th>Scenario / Condition</th>
+                  <th>Key Metric</th>
+                  <th>Error / Miss</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="qual-tbody"></tbody>
+            </table>
+          </div>
+          <div id="trial-detail" class="trial-detail hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: REPLAYS -->
+    <section id="tab-replays" class="tab-panel">
+      <div class="replays-grid">
+        <article class="card replay-card">
+          <div class="card-head"><span class="card-title">v6.0 · EW Spoof Guard &amp; Comms-Cut</span><span class="pill pill-emerald">VERIFIED</span></div>
+          <img src="/media/v6_ew_spoof_demo.gif" alt="v6.0 EW Spoof Guard demo" loading="lazy"/>
+          <p class="replay-desc">CUSUM meaconing detector latches permanent VISUAL-VPS failover in 2.80 s (2.86 m error vs 73.17 m unguarded).</p>
+        </article>
+        <article class="card replay-card">
+          <div class="card-head"><span class="card-title">v5.0 · 1× RGB Optical-Flow NOE</span><span class="pill pill-emerald">VERIFIED</span></div>
+          <img src="/media/v5_noe_demo.gif" alt="v5.0 NOE avoidance demo" loading="lazy"/>
+          <p class="replay-desc">Single monocular RGB camera, zero LiDAR/stereo. IMU horizon-stabilized flow clears obstacles at 12.3 m/s peak with 0 collisions.</p>
+        </article>
+        <article class="card replay-card">
+          <div class="card-head"><span class="card-title">v4.0 · 2v2 Cooperative C-UAV Swarm</span><span class="pill pill-emerald">VERIFIED</span></div>
+          <img src="/media/v4_swarm_demo.gif" alt="v4.0 2v2 Swarm demo" loading="lazy"/>
+          <p class="replay-desc">Dual PX4 SITL interceptors with exact Hungarian min-TTI assignment and 5 m separation bubble: 2/2 DOUBLE SPLASH.</p>
+        </article>
+        <article class="card replay-card">
+          <div class="card-head"><span class="card-title">v3.0 · 1v1 Air-to-Air C-UAV Intercept</span><span class="pill pill-emerald">VERIFIED</span></div>
+          <img src="/media/v3_cuav_demo.gif" alt="v3.0 C-UAV demo" loading="lazy"/>
+          <p class="replay-desc">6-state ENU AirTargetEKF + zero-lag 3D collision-course PN guidance intercepting weaving aerial target (1.90 m SPLASH).</p>
+        </article>
+        <article class="card replay-card">
+          <div class="card-head"><span class="card-title">v2.1 · Zero-GPS Kehra → Salumetsa</span><span class="pill pill-emerald">VERIFIED</span></div>
+          <img src="/media/v2_kehra_demo.gif" alt="v2.1 Kehra Zero-GPS demo" loading="lazy"/>
+          <p class="replay-desc">6.11 km real orthomap SAT-NCC navigation (0.48 m cruise error) + OpenVINO INT8 YOLO + CSRT optical terminal dive.</p>
+        </article>
+        <article class="card replay-card">
+          <div class="card-head"><span class="card-title">v1.0 · Visual Pursuit Baseline</span><span class="pill pill-cyan">ARCHIVE</span></div>
+          <img src="/media/v1_demo.gif" alt="v1.0 Pursuit demo" loading="lazy"/>
+          <p class="replay-desc">Initial YOLO + SORT tracker + ground target EKF + proportional navigation baseline.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -33,12 +33,12 @@ jobs:
         working-directory: ros2_ws
         run: |
           source /opt/ros/kilted/setup.bash
-          colcon build --packages-select pursuit_tracker pursuit_target_driver pursuit_bringup
+          colcon build --packages-select pursuit_tracker pursuit_localizer pursuit_guidance pursuit_vps pursuit_target_driver pursuit_bringup
 
       - name: Run unit tests
         shell: bash
         working-directory: ros2_ws
         run: |
           source /opt/ros/kilted/setup.bash
-          colcon test --packages-select pursuit_tracker --event-handlers console_direct+
+          colcon test --packages-select pursuit_tracker pursuit_localizer pursuit_guidance pursuit_vps --event-handlers console_direct+
           colcon test-result --verbose

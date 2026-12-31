@@ -356,14 +356,15 @@ private:
                 double v_fwd_des = cruise_speed;
                 double v_lat_right_des = -goal_lat_enu;
 
+                const double speed_scale = std::max(1.0, cruise_speed / 12.0);
                 if (enable_avoid) {
                     if (last_flow_.emergency_brake) {
                         v_fwd_des = 5.5;
                     } else if (evade_locked_ || last_flow_.avoid_active) {
-                        v_fwd_des = 0.85 * cruise_speed;
+                        v_fwd_des = (cruise_speed > 12.5 ? 0.72 : 0.85) * cruise_speed;
                     }
                     // +steer_lat_cmd = steer right = -Y ENU = +X NED
-                    v_lat_right_des = avoid_gain * steer_smooth_ + (evade_locked_ ? 0.0 : -goal_lat_enu);
+                    v_lat_right_des = (avoid_gain * speed_scale) * steer_smooth_ + (evade_locked_ ? 0.0 : -goal_lat_enu);
                     // Soft corridor keep-in only when no obstacle evade is active
                     if (!evade_locked_) {
                         if (py > 17.0) v_lat_right_des = std::max(v_lat_right_des, 2.5);
@@ -371,8 +372,8 @@ private:
                     }
                 }
 
-                // Fast crisp slew limiter (14.0 m/s^2) for combat agility without shaking
-                const double max_dv = 14.0 * dt;
+                // Fast crisp slew limiter (14.0 m/s^2 scaled for high-speed NOE) without shaking
+                const double max_dv = 14.0 * speed_scale * dt;
                 v_fwd_cmd_ += std::clamp(v_fwd_des - v_fwd_cmd_, -max_dv, max_dv);
                 v_lat_cmd_ += std::clamp(v_lat_right_des - v_lat_cmd_, -max_dv, max_dv);
 

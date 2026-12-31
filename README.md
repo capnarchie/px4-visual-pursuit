@@ -1,8 +1,8 @@
-# PX4 Visual Pursuit: Zero-GPS (v2.1) · C-UAV (v3.0) · Swarm (v4.0) · NOE Avoidance (v5.0)
+# PX4 Visual Pursuit: Zero-GPS (v2.1) · C-UAV (v3.0) · Swarm (v4.0) · NOE Avoidance (v5.0) · EW Guard (v6.0)
 
 [![CI](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml/badge.svg)](https://github.com/capnarchie/px4-visual-pursuit/actions/workflows/ci.yml)
 
-End-to-end **GPS-denied** satellite map-matching and **fixed-camera FPV visual terminal intercept** running in real time on a laptop CPU (C++, ROS 2 Kilted, OpenVINO INT8, OpenCV CSRT, Eigen, PX4 SITL, Gazebo Harmonic).
+End-to-end **GPS-denied** satellite map-matching, **fixed-camera FPV visual terminal intercept**, **cooperative counter-UAV swarm**, **monocular optical-flow NOE avoidance**, and **EW spoof-guard autonomy** — verified across **505 automated qualification trials** and supervised via the **AEGIS Web GCS** (C++, ROS 2 Kilted, OpenVINO INT8, OpenCV CSRT, Eigen, PX4 SITL, Gazebo Harmonic).
 
 ---
 
@@ -73,6 +73,53 @@ End-to-end **GPS-denied** satellite map-matching and **fixed-camera FPV visual t
 - **Early ~28 m Lookahead + Coordinated Yaw:** Strictly above-horizon sky-column occupancy fused with translational flow (`y ∈ [17, 56]`), evade-side hysteresis, `14 m/s²` slew limit, and `±24°` yaw-steer curves into turns.
 - **A/B Verified End-to-End:** Baseline (`enable_avoidance:=false`) slams straight into `pillar_1` (`x = 24 m`); NOE (`enable_avoidance:=true`) clears all 5 gates with **`0` collisions** and scores **`IMPACT!`** (`dist = 1.9 m`).
 - **Unit Tests:** **36 / 36 passing** across `pursuit_localizer` + `pursuit_guidance`.
+
+---
+
+## Mission Mode 5: EW Spoof Guard & Comms-Cut Autonomy (v6.0)
+
+![v6.0 EW Spoof Guard & Comms-Cut Autonomy Demo](docs/media/v6_ew_spoof_demo.gif)
+
+*Real-time CUSUM GNSS integrity monitor (`ew_spoof_node`) comparing GNSS against visual/VPS odometry: detects `+4.0 m/s` meaconing drift in **`2.80 s`** and permanently latches **`VISUAL_VPS`** failover (`2.86 m` protected error vs **`73.17 m`** unguarded baseline), while flagging datalink loss (`comms_cut=1`) for autonomous terminal completion.*
+
+---
+
+## AEGIS Unified Web GCS & TrueType Tactical HUD
+
+Zero-dependency dark-mode browser Ground Control Station (`tools/gcs_server.py`) with anti-aliased Pillow/OpenCV `LINE_AA` HUD rendering (`8.0 ms p50`), interactive pan/zoom/follow ENU radar, SVG artificial horizon, live ROS 2 DDS bridge across all 5 modes, mission launcher, replay gallery, and a live **Qualification** dashboard.
+
+```bash
+python3 tools/gcs_server.py --demo --port 8080   # instant offline preview -> http://localhost:8080
+# Live ROS 2 DDS mode:
+source /opt/ros/kilted/setup.bash && source ros2_ws/install/setup.bash
+python3 tools/gcs_server.py --port 8080
+```
+
+---
+
+## Multi-Condition Qualification Matrix (`498 / 505 PASS — 98.6%`)
+
+![AEGIS Autonomy Qualification Report](docs/media/qualification_summary.png)
+
+**Tier-1 C++ SIL (500 trials, exact production headers)** + **Tier-2 Real PX4+Gazebo & Live ROS 2 DDS (5 scenarios)**:
+
+| Mode | Trials | Pass Rate | Highlights & Conditions Tested |
+|---|---:|---:|---|
+| **v2.1 Zero-GPS** | 100 | **93.0%** | Real Kehra orthomap: Daylight `25/25`, Dusk `25/25`, Haze/Fog `25/25`, Attitude+Cloud `18/25` |
+| **v3.0 C-UAV** | 101 | **100.0%** | 100 SIL (`Nominal`, `Fast Crossing`, `Latency/Dropouts`, `Wind+3D Weave`) + live Gazebo **`2.91 m SPLASH!`** |
+| **v4.0 Swarm** | 100 | **100.0%** | 2v2 `Nominal`, `Crossing`, `Noisy RF/Acoustic Cues`, `Asymmetric+Wind` (100% double-splash & sep) |
+| **v5.0 NOE** | 102 | **100.0%** | 100 SIL (`Daylight`, `13–15 m/s`, `Dusk/Overcast/Fog`, `Wind`) + live Gazebo `12.0 m/s` (`0` cols) & `14.5 m/s` (`0` cols, `14.27 m` clr) |
+| **v6.0 EW Spoof** | 102 | **100.0%** | 100 SIL (`60 s Jitter` 0 FA, `Ramps`, `Teleports`, `Spoof+Cut`) + live `ew_spoof_node` DDS (`3.89 s` ramp / `0.58 s` teleport) |
+
+*Real bugs caught & fixed by this qualification suite:*
+1. **Dusk/Overcast/Fog false obstacle walls (`v5.0 NOE`):** Hardcoded blue-sky rule `(B >= 185 && B-R >= 18)` caused `21/25` in Tier-1 dusk/fog. Replaced with an illumination-adaptive top-strip sky model in `noe_optical_flow.hpp` (`+2` regression gtests → **`25/25`**).
+2. **High-speed `14.5 m/s` edge clip (`v5.0 NOE`):** Tier-2 Gazebo caught a `-0.1 m` clip (`cols=2`). Added `speed_scale` evade gain/slew + throttle-back during evasion in `noe_pilot_node.cpp` → **`cols=0`, `14.27 m` min clearance, `IMPACT!`**.
+3. **Topic mismatch in live GCS/eval bridges:** Aligned subscribers to `/drone/ground_truth/pose`, `/aerial_target/ground_truth/pose`, `/cuav/target_odom`, and lowercase `comms_cut=1`.
+
+```bash
+python3 tools/qualification_suite.py --tier1   # 500-trial C++ SIL + report + chart
+python3 tools/qualification_suite.py --all     # Tier-1 + Tier-2 PX4+Gazebo physics matrix
+```
 
 ---
 

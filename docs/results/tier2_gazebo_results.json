@@ -1,0 +1,93 @@
+{
+  "total": 5,
+  "passed": 5,
+  "trials": [
+    {
+      "mode": "v6.0 EW Spoof",
+      "tier": "Tier-2 PX4+GZ",
+      "bucket": "Live ROS 2 DDS Node",
+      "scenario": "Live C++ ew_spoof_node: +4.0 m/s Meaconing Ramp",
+      "metric_label": "Detect Latency",
+      "metric_val": "3.89s (cut=False)",
+      "error_val": 8.58,
+      "error_unit": "m max",
+      "status": "PASS",
+      "details": {
+        "spoof_detected": true,
+        "detect_latency_s": 3.89,
+        "comms_cut": false,
+        "max_nav_err_m": 8.58
+      }
+    },
+    {
+      "mode": "v6.0 EW Spoof",
+      "tier": "Tier-2 PX4+GZ",
+      "bucket": "Live ROS 2 DDS Node",
+      "scenario": "Live C++ ew_spoof_node: +80m Teleport + Comms-Cut",
+      "metric_label": "Detect Latency",
+      "metric_val": "0.58s (cut=True)",
+      "error_val": 4.92,
+      "error_unit": "m max",
+      "status": "PASS",
+      "details": {
+        "spoof_detected": true,
+        "detect_latency_s": 0.58,
+        "comms_cut": true,
+        "max_nav_err_m": 4.92
+      }
+    },
+    {
+      "mode": "v5.0 NOE",
+      "tier": "Tier-2 PX4+GZ",
+      "bucket": "Real Gazebo Flight",
+      "scenario": "Gazebo NOE Corridor (12.0 m/s, 1x RGB)",
+      "metric_label": "Collisions / Time",
+      "metric_val": "cols=0 t=34.3s",
+      "error_val": 7.47,
+      "error_unit": "m clr",
+      "status": "PASS",
+      "details": {
+        "impact": true,
+        "collisions": 0,
+        "min_clearance_m": 7.47,
+        "max_x_m": 150.9,
+        "elapsed_s": 34.3
+      }
+    },
+    {
+      "mode": "v5.0 NOE",
+      "tier": "Tier-2 PX4+GZ",
+      "bucket": "Real Gazebo Flight",
+      "scenario": "Gazebo NOE High-Speed (14.5 m/s, 1x RGB)",
+      "metric_label": "Collisions / Time",
+      "metric_val": "cols=0 t=38.24s",
+      "error_val": 14.27,
+      "error_unit": "m clr",
+      "status": "PASS",
+      "details": {
+        "impact": true,
+        "collisions": 0,
+        "min_clearance_m": 14.27,
+        "max_x_m": 155.9,
+        "elapsed_s": 38.24
+      }
+    },
+    {
+      "mode": "v3.0 C-UAV",
+      "tier": "Tier-2 PX4+GZ",
+      "bucket": "Real Gazebo Flight",
+      "scenario": "Gazebo 1v1 Intercept (8 m/s weave, pn3d)",
+      "metric_label": "Result / Time",
+      "metric_val": "SPLASH 37.34s",
+      "error_val": 2.91,
+      "error_unit": "m miss",
+      "status": "PASS",
+      "details": {
+        "splash": true,
+        "min_miss_3d_m": 2.91,
+        "last_fsm": "INTERCEPT_3D",
+        "elapsed_s": 37.34
+      }
+    }
+  ]
+}
