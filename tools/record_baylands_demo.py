@@ -357,37 +357,162 @@ def render_br_panel(ortho_bg, meta: dict, dem_tuple, trail_3d: list, spoof_trail
     return stamp_bar(tile, "BAYLANDS OVERHEAD MAP  (1.3 km CIRCUIT)", f"{dist_m:.0f}/{total_m:.0f}m")
 
 
-def draw_ar_path_on_fpv(fpv_bgr: np.ndarray, metrics: dict) -> np.ndarray:
-    """Draw intent-colored translucent AR 3D spline ribbon + animated forward chevrons on FPV (480x360)."""
-    ar_pts = metrics.get("ar_path")
-    if not ar_pts or len(ar_pts) < 2:
+class ArOverlaySmoother:
+    """Screen-space EMA smoother for FPV AR centerline + corridor gates, plus jitter telemetry."""
+
+    def __init__(self, alpha_path: float = 0.25, alpha_gate: float = 0.22, max_step_px: float = 14.0, n_pts: int = 16):
+        self.alpha_path = alpha_path
+        self.alpha_gate = alpha_gate
+        self.max_step_px = max_step_px
+        self.n_pts = n_pts
+        self.path_ema: np.ndarray | None = None
+        self.gates_ema: dict[int, tuple[np.ndarray, float]] = {}  # t_tenths -> (box4, last_t)
+        self.last_center_mid: np.ndarray | None = None
+
+    def _resample(self, pts: list) -> np.ndarray | None:
+        arr = np.array([[float(p[0]), float(p[1])] for p in pts if len(p) >= 2], dtype=np.float32)
+        if len(arr) < 2:
+            return None
+        seg = np.linalg.norm(arr[1:] - arr[:-1], axis=1)
+        s = np.concatenate(([0.0], np.cumsum(seg)))
+        if s[-1] < 1.0:
+            return None
+        u = np.linspace(0.0, s[-1], self.n_pts)
+        rx = np.interp(u, s, arr[:, 0])
+        ry = np.interp(u, s, arr[:, 1])
+        return np.stack([rx, ry], axis=1).astype(np.float32)
+
+    def update(self, metrics: dict, now_t: float | None = None) -> tuple[np.ndarray | None, list[list[int]], float | None]:
+        t = time.monotonic() if now_t is None else now_t
+        ar_pts = metrics.get("ar_path") or []
+        raw_gates = metrics.get("ar_gates") or []
+        jitter_px: float | None = None
+
+        rs = self._resample(ar_pts)
+        if rs is not None:
+            if self.path_ema is None:
+                self.path_ema = rs
+            else:
+                delta = self.alpha_path * (rs - self.path_ema)
+                norms = np.linalg.norm(delta, axis=1, keepdims=True)
+                scale = np.where(norms > self.max_step_px, self.max_step_px / np.maximum(norms, 1e-6), 1.0)
+                self.path_ema = self.path_ema + delta * scale
+            mid = self.path_ema[self.n_pts // 2]
+            if self.last_center_mid is not None:
+                jitter_px = float(np.linalg.norm(mid - self.last_center_mid))
+            self.last_center_mid = mid.copy()
+        else:
+            self.path_ema = None
+            self.last_center_mid = None
+
+        seen_keys = set()
+        out_gates: list[list[int]] = []
+        for g in raw_gates:
+            if len(g) < 5:
+                continue
+            key = int(g[4])
+            seen_keys.add(key)
+            box = np.array([float(g[0]), float(g[1]), float(g[2]), float(g[3])], dtype=np.float32)
+            prev = self.gates_ema.get(key)
+            if prev is None or (t - prev[1]) > 0.35:
+                cur = box
+            else:
+                c_prev = 0.5 * (prev[0][:2] + prev[0][2:])
+                delta = self.alpha_gate * (box - prev[0])
+                c_delta = 0.5 * (delta[:2] + delta[2:])
+                cn = float(np.linalg.norm(c_delta))
+                if cn > self.max_step_px:
+                    delta = delta * (self.max_step_px / cn)
+                cur = prev[0] + delta
+                if key in (14, 28) and jitter_px is None:
+                    jitter_px = float(np.linalg.norm(0.5 * (cur[:2] + cur[2:]) - c_prev))
+            self.gates_ema[key] = (cur, t)
+            out_gates.append([int(round(cur[0])), int(round(cur[1])), int(round(cur[2])), int(round(cur[3])), key])
+
+        for k in list(self.gates_ema.keys()):
+            if k not in seen_keys and (t - self.gates_ema[k][1]) > 0.35:
+                del self.gates_ema[k]
+        return self.path_ema, out_gates, jitter_px
+
+
+def draw_ar_path_on_fpv(fpv_bgr: np.ndarray, metrics: dict, smoother: ArOverlaySmoother | None = None) -> np.ndarray:
+    """Aviation Highway-in-the-Sky AR: slender glowing centerline + 0.5s/1.0s/1.5s corridor gates."""
+    if smoother is not None:
+        sm_path, ar_gates, _ = smoother.update(metrics)
+        ar_pts = sm_path.tolist() if sm_path is not None else []
+    else:
+        ar_pts = metrics.get("ar_path")
+        ar_gates = metrics.get("ar_gates") or []
+    if (not ar_pts or len(ar_pts) < 2) and not ar_gates:
         return fpv_bgr
     intent = metrics.get("intent", "NOE")
-    phase = float(metrics.get("anim_phase", 0.0))
     palette = {
-        "NOE":     ((85, 235, 120), (120, 255, 140)),
+        "NOE":     ((85, 235, 120), (135, 255, 165)),
         "CLIMB":   ((248, 210, 56), (255, 240, 120)),
         "DESCEND": ((185, 232, 95), (210, 255, 140)),
         "CAUTION": ((40, 168, 250), (95, 210, 255)),
         "STRIKE":  ((68, 68, 245),  (110, 125, 255)),
+        "EVADE":   ((255, 110, 235), (255, 185, 250)),
     }
     fill_c, line_c = palette.get(intent, palette["NOE"])
     out = fpv_bgr.copy()
-    ov = fpv_bgr.copy()
-    for i in range(len(ar_pts) - 1):
-        _, _, ul0, vl0, ur0, vr0 = ar_pts[i]
-        _, _, ul1, vl1, ur1, vr1 = ar_pts[i + 1]
-        quad = np.array([[ul0, vl0], [ur0, vr0], [ur1, vr1], [ul1, vl1]], dtype=np.int32)
-        cv2.fillConvexPoly(ov, quad, fill_c, cv2.LINE_AA)
-    cv2.addWeighted(ov, 0.28, out, 0.72, 0.0, out)
-    center = np.array([[p[0], p[1]] for p in ar_pts], dtype=np.int32)
-    cv2.polylines(out, [center], False, line_c, 2, cv2.LINE_AA)
-    ch_off = int(phase * 3.0)
-    for i in range(ch_off, len(ar_pts) - 1, 3):
-        _, _, ul, vl, ur, vr = ar_pts[i]
-        tx, ty = ar_pts[i + 1][0], ar_pts[i + 1][1]
-        cv2.line(out, (ul, vl), (tx, ty), (255, 255, 255), 1, cv2.LINE_AA)
-        cv2.line(out, (ur, vr), (tx, ty), (255, 255, 255), 1, cv2.LINE_AA)
+
+    # 1) Corridor gates (drawn behind centerline; crisp 1px tactical brackets, skip tiny/off-screen)
+    if ar_gates:
+        g_ov = out.copy()
+        for g in ar_gates:
+            if len(g) < 5:
+                continue
+            x1, y1, x2, y2, _ = int(g[0]), int(g[1]), int(g[2]), int(g[3]), int(g[4])
+            if (x2 - x1) < 14 or (y2 - y1) < 10 or x2 < 0 or x1 > out.shape[1] or y2 < 0 or y1 > out.shape[0]:
+                continue
+            cv2.rectangle(g_ov, (x1, y1), (x2, y2), fill_c, -1)
+        cv2.addWeighted(g_ov, 0.08, out, 0.92, 0.0, out)
+        for g in ar_gates:
+            if len(g) < 5:
+                continue
+            x1, y1, x2, y2, dist_m = int(g[0]), int(g[1]), int(g[2]), int(g[3]), int(g[4])
+            if (x2 - x1) < 14 or (y2 - y1) < 10 or x2 < 0 or x1 > out.shape[1] or y2 < 0 or y1 > out.shape[0]:
+                continue
+            bw = max(4, int(round((x2 - x1) * 0.24)))
+            bh = max(4, int(round((y2 - y1) * 0.24)))
+            cv2.line(out, (x1, y1), (x1 + bw, y1), line_c, 1, cv2.LINE_AA)
+            cv2.line(out, (x1, y1), (x1, y1 + bh), line_c, 1, cv2.LINE_AA)
+            cv2.line(out, (x2, y1), (x2 - bw, y1), line_c, 1, cv2.LINE_AA)
+            cv2.line(out, (x2, y1), (x2, y1 + bh), line_c, 1, cv2.LINE_AA)
+            cv2.line(out, (x1, y2), (x1 + bw, y2), line_c, 1, cv2.LINE_AA)
+            cv2.line(out, (x1, y2), (x1, y2 - bh), line_c, 1, cv2.LINE_AA)
+            cv2.line(out, (x2, y2), (x2 - bw, y2), line_c, 1, cv2.LINE_AA)
+            cv2.line(out, (x2, y2), (x2, y2 - bh), line_c, 1, cv2.LINE_AA)
+            cv2.putText(out, f"{dist_m}m", (x1, max(12, y1 - 3)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.30, (18, 22, 28), 2, cv2.LINE_AA)
+            cv2.putText(out, f"{dist_m}m", (x1, max(12, y1 - 3)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.30, line_c, 1, cv2.LINE_AA)
+
+    # 2) Slender glowing centerline with dark contrast outline (pops on both sky and grass)
+    if ar_pts and len(ar_pts) >= 2:
+        center = np.array([[int(p[0]), int(p[1])] for p in ar_pts if len(p) >= 2], dtype=np.int32)
+        if len(center) >= 2:
+            glow = out.copy()
+            cv2.polylines(glow, [center], False, fill_c, 6, cv2.LINE_AA)
+            cv2.addWeighted(glow, 0.28, out, 0.72, 0.0, out)
+            cv2.polylines(out, [center], False, (18, 22, 28), 4, cv2.LINE_AA)
+            cv2.polylines(out, [center], False, line_c, 2, cv2.LINE_AA)
+
+    # 3) Aviation Flight Path Vector (exact live velocity direction symbol)
+    fpv_vel = metrics.get("fpv_vel")
+    if fpv_vel and len(fpv_vel) == 2:
+        vx, vy = int(fpv_vel[0]), int(fpv_vel[1])
+        if 10 <= vx <= out.shape[1] - 10 and 10 <= vy <= out.shape[0] - 10:
+            col_v = (255, 250, 220)
+            cv2.circle(out, (vx, vy), 6, (18, 22, 28), 3, cv2.LINE_AA)
+            cv2.line(out, (vx - 13, vy), (vx - 6, vy), (18, 22, 28), 3, cv2.LINE_AA)
+            cv2.line(out, (vx + 6, vy), (vx + 13, vy), (18, 22, 28), 3, cv2.LINE_AA)
+            cv2.line(out, (vx, vy - 6), (vx, vy - 11), (18, 22, 28), 3, cv2.LINE_AA)
+            cv2.circle(out, (vx, vy), 6, col_v, 1, cv2.LINE_AA)
+            cv2.line(out, (vx - 13, vy), (vx - 6, vy), col_v, 1, cv2.LINE_AA)
+            cv2.line(out, (vx + 6, vy), (vx + 13, vy), col_v, 1, cv2.LINE_AA)
+            cv2.line(out, (vx, vy - 6), (vx, vy - 11), col_v, 1, cv2.LINE_AA)
     return out
 
 
@@ -401,7 +526,7 @@ def draw_yolo_box(fpv_tile: np.ndarray, metrics: dict, src_w: int = 480, src_h: 
     sy = TILE_H / float(max(1, src_h))
     x1, y1, x2, y2 = int(box[0] * sx), int(box[1] * sy), int(box[2] * sx), int(box[3] * sy)
     cv2.rectangle(fpv_tile, (x1, y1), (x2, y2), (55, 70, 245), 2, cv2.LINE_AA)
-    lbl = f"YOLO11s TARGET {metrics.get('yolo_conf', 0.0)*100:.0f}%"
+    lbl = f"YOLO26n TARGET {metrics.get('yolo_conf', 0.0)*100:.0f}%"
     cv2.putText(fpv_tile, lbl, (x1, max(44, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (70, 85, 255), 2, cv2.LINE_AA)
 
 
@@ -474,7 +599,7 @@ def main() -> None:
 
     data_lock = threading.Lock()
     data = {
-        "fpv": None, "chase": None, "depth": None, "vmap": None, "vps": None,
+        "fpv": None, "fpv_ar": None, "chase": None, "depth": None, "vmap": None, "vps": None,
         "fsm": "BOOT", "pos": None, "speed": 0.0, "roll": 0.0, "pitch": 0.0, "yaw": 90.0,
         "metrics": {}, "impact": False,
     }
@@ -482,7 +607,8 @@ def main() -> None:
     spoof_trail = []
     ew_hist = collections.deque(maxlen=120)
     infer_samples, plan_samples, speed_samples, vps_errs, vps_corrs, nav_err_samples = [], [], [], [], [], []
-    yaw_rate_samples, az_samples = [], []
+    yaw_rate_samples, az_samples, ar_jitter_samples, alt_err_samples = [], [], [], []
+    ar_smoother = ArOverlaySmoother(alpha_path=0.25, alpha_gate=0.22, max_step_px=14.0)
     min_depth_seen = 99.0
     min_true_clr = 99.0
     obs_hits = 0
@@ -551,6 +677,15 @@ def main() -> None:
                 ew_detected = True
                 if data["fsm"] == "VALLEY_3D_PLAN" and m.get("nav_err_m") is not None:
                     nav_err_samples.append(float(m["nav_err_m"]))
+            if data["fsm"] == "VALLEY_3D_PLAN":
+                if m.get("alt_err_m") is not None:
+                    alt_err_samples.append(abs(float(m["alt_err_m"])))
+                if m.get("ar_jitter_px") is not None:
+                    ar_jitter_samples.append(float(m["ar_jitter_px"]))
+                elif (not args.display) and (not args.record):
+                    _, _, jp = ar_smoother.update(m)
+                    if jp is not None:
+                        ar_jitter_samples.append(jp)
                 sx, sy = m.get("spoof_x"), m.get("spoof_y")
                 if sx is not None and sy is not None:
                     if not spoof_trail or math.hypot(sx - spoof_trail[-1][0], sy - spoof_trail[-1][1]) > 2.5:
@@ -608,6 +743,7 @@ def main() -> None:
                     hit_samples.append((round(p.x, 1), round(p.y, 1), round(p.z, 1), round(clr, 2)))
 
     node.create_subscription(Image, "/camera/image_raw", on_img("fpv"), img_qos)
+    node.create_subscription(Image, "/valley/fpv_ar", on_img("fpv_ar"), img_qos)
     node.create_subscription(Image, "/chase_camera/image_raw", on_img("chase"), img_qos)
     node.create_subscription(Image, "/valley/debug_depth", on_img("depth"), img_qos)
     node.create_subscription(Image, "/valley/debug_map", on_img("vmap"), img_qos)
@@ -659,6 +795,8 @@ def main() -> None:
     wall_hard_cap = max(750.0, args.timeout * 3.2)
     next_hb_t = 15.0
     nav_bad_since = None
+    last_wp_idx = None
+    last_wp_t = 0.0
     try:
         while not stop_requested:
             now = time.time()
@@ -694,6 +832,14 @@ def main() -> None:
                             break
                     else:
                         nav_bad_since = None
+                    if data["fsm"] == "VALLEY_3D_PLAN":
+                        wp_now = int(data["metrics"].get("wp_idx", 0))
+                        if last_wp_idx is None or wp_now != last_wp_idx:
+                            last_wp_idx = wp_now
+                            last_wp_t = sim_el
+                        elif (sim_el - last_wp_t) > 50.0:
+                            print(f"[FAIL-FAST ABORT] t={sim_el:.1f}s wp stalled at {wp_now} for >50s", flush=True)
+                            break
             time.sleep(0.004)
             with data_lock:
                 fpv_im = data["fpv"].copy() if data["fpv"] is not None else None
@@ -742,7 +888,7 @@ def main() -> None:
                     "fps": float(args.fps),
                     "locked": bool(m.get("yolo_ok")) or data["fsm"] in ("TERMINAL_STRIKE", "IMPACT"),
                 }
-                fpv_ar = draw_ar_path_on_fpv(fpv_im, m)
+                fpv_ar = data["fpv_ar"] if data["fpv_ar"] is not None else draw_ar_path_on_fpv(fpv_im, m, ar_smoother)
                 tl = tactical_hud.render_clean_hud(fpv_ar, tel, (TILE_W, TILE_H))
                 draw_yolo_box(tl, m, fpv_im.shape[1], fpv_im.shape[0])
                 if chase_im is not None:
@@ -823,6 +969,8 @@ def main() -> None:
     true_clr_out = min_true_clr if min_true_clr < 90.0 else 0.0
 
     nav_p50 = float(np.median(nav_err_samples)) if nav_err_samples else float(data["metrics"].get("nav_err_m", 0.0))
+    ar_j_p95 = float(np.percentile(ar_jitter_samples, 95)) if ar_jitter_samples else 0.0
+    alt_e_p50 = float(np.median(alt_err_samples)) if alt_err_samples else 0.0
     print(
         f"[BAYLANDS v10.0 RESULT] src={args.depth_source} impact={data['impact']} dist={dist_final:.1f}m "
         f"wp={data['metrics'].get('wp_idx', 0)}/{max(1, data['metrics'].get('wp_tot', 1)-1)} "
@@ -830,6 +978,7 @@ def main() -> None:
         f"ew_spoof={ew_detected} yolo_ok={yolo_ever_ok} transit={transit_s:.2f}s avg_spd={avg_spd:.2f}m/s "
         f"yaw_rate_p95={yr_p95:.1f}deg/s az_p95={az_p95:.2f}m/s2 rtf={rtf:.2f}x fps={args.fps} "
         f"nav_err_p50={nav_p50:.2f}m vps_err_p50={vps_p50:.2f}m vps_corr_p50={corr_p50:.2f} "
+        f"ar_jitter_p95={ar_j_p95:.1f}px alt_err_p50={alt_e_p50:.2f}m "
         f"infer_p50={inf_p50:.1f}ms plan_p50={pln_p50:.2f}ms tgt_xy={data['metrics'].get('tgt_xy', goal)} frames={frames_written}"
     )
     if hit_samples:

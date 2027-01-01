@@ -17,15 +17,41 @@ def launch_setup(context, *args, **kwargs):
     headless_val = LaunchConfiguration('headless').perform(context)
     view_val = LaunchConfiguration('view').perform(context)
     depth_source = LaunchConfiguration('depth_source').perform(context)
+    mono_model = LaunchConfiguration('mono_model').perform(context)
     cruise_speed = float(LaunchConfiguration('cruise_speed').perform(context))
     target_alt = float(LaunchConfiguration('target_alt_m').perform(context))
+    if depth_source == 'mono_openvino' and target_alt < 8.8:
+        target_alt = 9.0
     ew_spoof_enable = LaunchConfiguration('ew_spoof_enable').perform(context) in ['1', 'true', 'True']
     ew_spoof_start_s = float(LaunchConfiguration('ew_spoof_start_s').perform(context))
     camera_fps = int(float(LaunchConfiguration('camera_fps').perform(context)))
     viz_rate_hz = float(LaunchConfiguration('viz_rate_hz').perform(context))
 
-    midas_path = os.path.join(repo_root, 'models', 'midas_small.onnx')
-    yolo_path = os.path.join(repo_root, 'models', 'yolo11s_416_int8.xml')
+    fd_bay_int8 = os.path.join(repo_root, 'models', 'fastdepth_baylands_int8.xml')
+    fd_int8 = os.path.join(repo_root, 'models', 'fastdepth_int8.xml')
+    dav2_int8 = os.path.join(repo_root, 'models', 'depth_anything_v2_small_int8.xml')
+    midas_int8 = os.path.join(repo_root, 'models', 'midas_small_int8.xml')
+    midas_onnx = os.path.join(repo_root, 'models', 'midas_small.onnx')
+    if mono_model == 'fastdepth':
+        midas_path = fd_bay_int8 if os.path.isfile(fd_bay_int8) else (fd_int8 if os.path.isfile(fd_int8) else midas_onnx)
+    elif mono_model == 'fastdepth_nyu' and os.path.isfile(fd_int8):
+        midas_path = fd_int8
+    elif mono_model == 'dav2' and os.path.isfile(dav2_int8):
+        midas_path = dav2_int8
+    elif mono_model == 'midas' and os.path.isfile(midas_int8):
+        midas_path = midas_int8
+    elif os.path.isfile(fd_bay_int8):
+        midas_path = fd_bay_int8
+    elif os.path.isfile(fd_int8):
+        midas_path = fd_int8
+    elif os.path.isfile(dav2_int8):
+        midas_path = dav2_int8
+    elif os.path.isfile(midas_int8):
+        midas_path = midas_int8
+    else:
+        midas_path = midas_onnx
+    y26_int8 = os.path.join(repo_root, 'models', 'yolo26n_baylands_416_int8.xml')
+    yolo_path = y26_int8 if os.path.isfile(y26_int8) else os.path.join(repo_root, 'models', 'yolo11s_416_int8.xml')
     meta_path = os.path.join(repo_root, 'maps', 'baylands_meta.json')
 
     meta = {}
@@ -67,6 +93,37 @@ def launch_setup(context, *args, **kwargs):
         ).replace(
             '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
             '<update_rate>60</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
+        )
+        with open(os.path.join(override_dir, 'model.sdf'), 'w', encoding='utf-8') as fh:
+            fh.write(sdf_txt)
+        model_search_prefix = f"{override_root}:{bringup_models}"
+    elif depth_source == 'mono_openvino':
+        import re
+        override_root = '/tmp/x500_valley_mono'
+        override_dir = os.path.join(override_root, 'x500_valley')
+        os.makedirs(override_dir, exist_ok=True)
+        shutil.copyfile(os.path.join(bringup_models, 'x500_valley', 'model.config'), os.path.join(override_dir, 'model.config'))
+        with open(os.path.join(bringup_models, 'x500_valley', 'model.sdf'), 'r', encoding='utf-8') as fh:
+            sdf_txt = fh.read()
+        # Strip unused depth_camera completely in mono mode to reclaim GPU/CPU & DDS bandwidth
+        sdf_txt = re.sub(r'\s*<sensor name="valley_depth_cam" type="depth_camera">.*?</sensor>', '', sdf_txt, flags=re.DOTALL)
+        # Trim far-clip planes, add FPV uptilt on forward mono cam, and scale chase cam to 480x270 @ 20 Hz
+        mono_pitch = -0.383972 if cruise_speed > 22.0 else -0.244346
+        sdf_txt = sdf_txt.replace(
+            '<sensor name="valley_rgb_cam" type="camera">\n        <pose>0 0 0 0 0 0</pose>',
+            f'<sensor name="valley_rgb_cam" type="camera">\n        <pose>0 0 0 0 {mono_pitch:.6f} 0</pose>',
+        ).replace(
+            '<far>400.0</far>', '<far>180.0</far>',
+        ).replace(
+            '<far>250.0</far>', '<far>120.0</far>',
+        ).replace(
+            '<width>640</width>\n            <height>360</height>',
+            '<width>480</width>\n            <height>270</height>',
+        ).replace(
+            '<far>500</far>', '<far>220</far>',
+        ).replace(
+            '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
+            '<update_rate>20</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
         )
         with open(os.path.join(override_dir, 'model.sdf'), 'w', encoding='utf-8') as fh:
             fh.write(sdf_txt)
@@ -143,6 +200,7 @@ def launch_setup(context, *args, **kwargs):
             'ew_spoof_rate_mps': 2.8,
             'use_yolo': True,
             'viz_rate_hz': viz_rate_hz,
+            'cam_pitch_rad': (-0.383972 if cruise_speed > 22.0 else -0.244346) if (depth_source == 'mono_openvino' and camera_fps < 50) else 0.0,
         }],
         output='screen',
     )
@@ -150,7 +208,7 @@ def launch_setup(context, *args, **kwargs):
     actions = [agent, px4, bridge, yolo, planner]
     is_headless = headless_val in ['1', 'true', 'True']
     show_view = view_val in ['1', 'true', 'True']
-    if show_view and not is_headless:
+    if show_view:
         viewer_script = os.path.join(repo_root, 'tools', 'record_baylands_demo.py')
         viewer = ExecuteProcess(
             cmd=['python3', viewer_script, '--attach', '--display', '--depth-source', depth_source],
@@ -166,6 +224,7 @@ def generate_launch_description():
         DeclareLaunchArgument('headless', default_value='false'),
         DeclareLaunchArgument('view', default_value='true'),
         DeclareLaunchArgument('depth_source', default_value='rgbd'),
+        DeclareLaunchArgument('mono_model', default_value='auto'),
         DeclareLaunchArgument('cruise_speed', default_value='12.0'),
         DeclareLaunchArgument('target_alt_m', default_value='7.5'),
         DeclareLaunchArgument('ew_spoof_enable', default_value='true'),

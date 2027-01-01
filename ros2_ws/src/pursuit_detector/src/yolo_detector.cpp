@@ -397,6 +397,60 @@ private:
         float iou_thresh)
     {
         candidates_.clear();
+
+        // Fast path A: YOLO26 end-to-end NMS-free [1, 300, 6] -> [x1, y1, x2, y2, conf, cls]
+        if (num_proposals_ == 6 && num_channels_ > 0) {
+            std::vector<Detection> kept;
+            kept.reserve(16);
+            for (int i = 0; i < num_channels_; ++i) {
+                const float *row = raw_output + i * 6;
+                const float score = row[4];
+                if (score < conf_thresh) {
+                    continue;
+                }
+                float x1 = (row[0] - lb.pad_x) / lb.scale;
+                float y1 = (row[1] - lb.pad_y) / lb.scale;
+                float x2 = (row[2] - lb.pad_x) / lb.scale;
+                float y2 = (row[3] - lb.pad_y) / lb.scale;
+                x1 = std::clamp(x1, 0.0f, static_cast<float>(lb.orig_w));
+                y1 = std::clamp(y1, 0.0f, static_cast<float>(lb.orig_h));
+                x2 = std::clamp(x2, 0.0f, static_cast<float>(lb.orig_w));
+                y2 = std::clamp(y2, 0.0f, static_cast<float>(lb.orig_h));
+                if (x2 <= x1 || y2 <= y1) {
+                    continue;
+                }
+                kept.push_back(Detection{
+                    cv::Rect2f(x1, y1, x2 - x1, y2 - y1),
+                    static_cast<int>(row[5]),
+                    score});
+            }
+            return kept;
+        }
+
+        // Fast path B: Custom 1-class YOLO [1, 5, N] -> [cx, cy, w, h, conf]
+        if (num_channels_ == 5) {
+            for (int p = 0; p < num_proposals_; ++p) {
+                const float score = raw_output[4 * num_proposals_ + p];
+                if (score < conf_thresh) {
+                    continue;
+                }
+                const float cx = raw_output[0 * num_proposals_ + p];
+                const float cy = raw_output[1 * num_proposals_ + p];
+                const float bw_lb = raw_output[2 * num_proposals_ + p];
+                const float bh_lb = raw_output[3 * num_proposals_ + p];
+                float x1 = (cx - bw_lb * 0.5f - lb.pad_x) / lb.scale;
+                float y1 = (cy - bh_lb * 0.5f - lb.pad_y) / lb.scale;
+                float bw = bw_lb / lb.scale;
+                float bh = bh_lb / lb.scale;
+                x1 = std::clamp(x1, 0.0f, static_cast<float>(lb.orig_w));
+                y1 = std::clamp(y1, 0.0f, static_cast<float>(lb.orig_h));
+                bw = std::clamp(bw, 0.0f, static_cast<float>(lb.orig_w) - x1);
+                bh = std::clamp(bh, 0.0f, static_cast<float>(lb.orig_h) - y1);
+                candidates_.push_back(Detection{cv::Rect2f(x1, y1, bw, bh), 2, score});
+            }
+            return run_nms(candidates_, iou_thresh);
+        }
+
         const int num_classes = num_channels_ - 4;
         const int vehicle_ids[] = {2, 5, 7};  // COCO: car, bus, truck
 

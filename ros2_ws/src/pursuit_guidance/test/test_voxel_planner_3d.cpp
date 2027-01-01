@@ -198,3 +198,119 @@ TEST(VoxelPlanner3DTest, TiltedDepthCameraUnprojection)
     EXPECT_NEAR(pts[0].z(), 10.20 - 10.0 * std::sin(0.21), 0.10);
     EXPECT_NEAR(pts[0].x(), 0.14 + 10.0 * std::cos(0.21), 0.10);
 }
+
+TEST(VoxelPlanner3DTest, MonoAffineDepthCalibrationRejectsSkyShift)
+{
+    constexpr int W = 320, H = 240;
+    constexpr double FY = 160.0, CY = 120.0, ALT = 7.5, TRUE_SCALE = 80.0, TRUE_SHIFT = 120.0;
+    cv::Mat inv(H, W, CV_32FC1, cv::Scalar(static_cast<float>(TRUE_SHIFT)));
+    for (int y = 130; y < H; ++y) {
+        const double ang = std::atan2(static_cast<double>(y) - CY, FY);
+        if (ang <= 0.05) continue;
+        const double z = ALT / std::sin(ang);
+        inv.row(y).setTo(static_cast<float>(TRUE_SCALE / z + TRUE_SHIFT));
+    }
+    // Insert a vertical obstacle slab at Z = 10.0 m in the middle of the frame
+    inv(cv::Rect(140, 80, 40, 70)).setTo(static_cast<float>(TRUE_SCALE / 10.0 + TRUE_SHIFT));
+
+    double ema_scale = -1.0, ema_shift = -1e9;
+    const cv::Mat metric = align_mono_depth_to_metric(inv, ALT, 0.0, FY, CY, ema_scale, 0.8, 30.0, &ema_shift);
+
+    // Sky row must be pushed to max_depth (no phantom wall!)
+    EXPECT_GE(metric.at<float>(10, 40), 29.0f);
+    // Obstacle slab at 10.0 m must recover within 15%
+    EXPECT_NEAR(metric.at<float>(110, 160), 10.0f, 1.5f);
+    // Lower ground row at y=200 must recover within 15%
+    const double z_gt = ALT / std::sin(std::atan2(200.0 - CY, FY));
+    EXPECT_NEAR(metric.at<float>(200, 60), static_cast<float>(z_gt), static_cast<float>(0.15 * z_gt));
+}
+
+TEST(VoxelPlanner3DTest, FreeSpaceCarvingAndThreeFramePersistence)
+{
+    LocalVoxelMap3D map;
+    const Eigen::Vector3d p(0.0, 0.0, 10.0);
+    map.reset(p);
+    cv::Mat obs(240, 320, CV_32FC1, cv::Scalar(8.0f));
+    cv::Mat sky(240, 320, CV_32FC1, cv::Scalar(36.0f));
+
+    // Single noisy frame must NOT mark voxel occupied (occ_weight=0.35 < 0.85)
+    map.insert_depth_image(obs, 160.0, 160.0, 160.0, 120.0, p, Eigen::Matrix3d::Identity(),
+                           16.0, 1.0, 6, false, 0.0, nullptr, nullptr, nullptr, 0.0, 0.35f, true);
+    int ix, iy, iz;
+    ASSERT_TRUE(map.world_to_idx(Eigen::Vector3d(8.14, 0.0, 10.20), ix, iy, iz));
+    EXPECT_FALSE(map.is_occupied(ix, iy, iz));
+
+    // 3 consecutive consistent frames solidify the obstacle
+    map.insert_depth_image(obs, 160.0, 160.0, 160.0, 120.0, p, Eigen::Matrix3d::Identity(),
+                           16.0, 1.0, 6, false, 0.0, nullptr, nullptr, nullptr, 0.0, 0.35f, true);
+    map.insert_depth_image(obs, 160.0, 160.0, 160.0, 120.0, p, Eigen::Matrix3d::Identity(),
+                           16.0, 1.0, 6, false, 0.0, nullptr, nullptr, nullptr, 0.0, 0.35f, true);
+    EXPECT_TRUE(map.is_occupied(ix, iy, iz));
+
+    // 3 consecutive open-sky rays carve the ghost voxel back out
+    for (int i = 0; i < 3; ++i) {
+        map.insert_depth_image(sky, 160.0, 160.0, 160.0, 120.0, p, Eigen::Matrix3d::Identity(),
+                               16.0, 1.0, 6, false, 0.0, nullptr, nullptr, nullptr, 0.0, 0.35f, true);
+    }
+    EXPECT_FALSE(map.is_occupied(ix, iy, iz));
+}
+
+TEST(VoxelPlanner3DTest, EgoBsplineSmoothnessAndObstacleClearance)
+{
+    LocalVoxelMap3D map;
+    map.reset(Eigen::Vector3d(0.0, 0.0, 8.0));
+    // Place a vertical tree column right in the middle of the straight line
+    for (int z = 2; z <= 14; ++z) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                map.mark_occupied_world(Eigen::Vector3d(10.0 + dx * 0.9, dy * 0.9, z));
+            }
+        }
+    }
+    const Eigen::Vector3d start(0.0, 0.0, 8.0);
+    const Eigen::Vector3d goal(20.0, 0.0, 8.0);
+    const auto path = plan_3d_astar(map, start, goal, 2.5, 22.0, 2, 1, 8.0);
+    ASSERT_GE(path.size(), 6u);
+
+    // Every point must stay collision-free and smoothly spaced
+    double max_turn_deg = 0.0;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        int ix, iy, iz;
+        if (map.world_to_idx(path[i], ix, iy, iz)) {
+            EXPECT_FALSE(map.is_occupied(ix, iy, iz));
+        }
+        if (i >= 1 && i + 1 < path.size()) {
+            const Eigen::Vector3d v1 = path[i] - path[i - 1];
+            const Eigen::Vector3d v2 = path[i + 1] - path[i];
+            if (v1.norm() > 0.2 && v2.norm() > 0.2) {
+                const double c = std::clamp(v1.normalized().dot(v2.normalized()), -1.0, 1.0);
+                max_turn_deg = std::max(max_turn_deg, std::acos(c) * 180.0 / M_PI);
+            }
+        }
+    }
+    // C2 B-spline must never exhibit sharp 90-deg A* grid corners
+    EXPECT_LT(max_turn_deg, 55.0);
+}
+
+TEST(VoxelPlanner3DTest, EgoBsplineRespectsInitialVelocityTangent)
+{
+    LocalVoxelMap3D map;
+    map.reset(Eigen::Vector3d(0.0, 0.0, 8.0));
+    const Eigen::Vector3d start(0.0, 0.0, 8.0);
+    const Eigen::Vector3d goal(24.0, 0.0, 8.0);
+    const Eigen::Vector3d init_vel(10.0, 4.0, 0.0);
+    const auto path = plan_3d_astar(map, start, goal, 2.5, 22.0, 2, 1, 8.0, &init_vel);
+    ASSERT_GE(path.size(), 5u);
+
+    const Eigen::Vector3d init_dir = (path[1] - path[0]).normalized();
+    const Eigen::Vector3d vel_dir = init_vel.normalized();
+    const double ang_deg = std::acos(std::clamp(init_dir.dot(vel_dir), -1.0, 1.0)) * 180.0 / M_PI;
+    EXPECT_LT(ang_deg, 20.0);
+
+    for (const auto &pt : path) {
+        int ix, iy, iz;
+        if (map.world_to_idx(pt, ix, iy, iz)) {
+            EXPECT_FALSE(map.is_occupied(ix, iy, iz));
+        }
+    }
+}

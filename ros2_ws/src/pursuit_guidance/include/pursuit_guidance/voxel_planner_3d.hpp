@@ -112,7 +112,7 @@ public:
     static constexpr int NZ = 32;
     static constexpr double RES = 0.9;  // 71.1m x 71.1m x 28.8m (+-35.5m radius)
 
-    LocalVoxelMap3D() : grid_(NX * NY * NZ, 0.0f), tmp_(NX * NY * NZ, 0.0f) {}
+    LocalVoxelMap3D() : grid_(NX * NY * NZ, 0.0f), tmp_(NX * NY * NZ, 0.0f), hit_stamp_(NX * NY * NZ, 0u) {}
 
     void reset(const Eigen::Vector3d &center_enu)
     {
@@ -190,12 +190,26 @@ public:
             origin_z_ + (iz + 0.5) * RES);
     }
 
-    void mark_occupied_world(const Eigen::Vector3d &p, float weight = 1.0f)
+    void mark_occupied_world(const Eigen::Vector3d &p, float weight = 1.0f, uint32_t stamp = 0u)
+    {
+        int ix, iy, iz;
+        if (world_to_idx(p, ix, iy, iz)) {
+            const int id = idx(ix, iy, iz);
+            if (stamp != 0u) {
+                if (hit_stamp_[id] == stamp) return;  // at most 1 hit per voxel per frame!
+                hit_stamp_[id] = stamp;
+            }
+            float &cell = grid_[id];
+            cell = std::min(1.5f, cell + weight);
+        }
+    }
+
+    void clear_voxel_world(const Eigen::Vector3d &p, float dec = 0.28f)
     {
         int ix, iy, iz;
         if (world_to_idx(p, ix, iy, iz)) {
             float &cell = grid_[idx(ix, iy, iz)];
-            cell = std::min(3.0f, cell + weight);
+            cell = std::max(0.0f, cell - dec);
         }
     }
 
@@ -363,10 +377,14 @@ public:
         std::vector<Eigen::Vector3d> *out_pts = nullptr,
         int *out_min_u = nullptr,
         int *out_min_v = nullptr,
-        double cam_pitch_rad = 0.0)
+        double cam_pitch_rad = 0.0,
+        float occ_weight = 0.90f,
+        bool carve_free_space = false,
+        double fwd_cone_half_frac = 0.34)
     {
         recenter(drone_pos_enu);
-        decay(0.985f);  // persistent rolling window (~8-10s memory for peripheral trees)
+        decay(carve_free_space ? 0.96f : 0.985f);  // faster decay when raycast carving is active
+        const uint32_t frame_stamp = carve_free_space ? (++frame_seq_ ? frame_seq_ : ++frame_seq_) : 0u;
         if (out_min_u) *out_min_u = -1;
         if (out_min_v) *out_min_v = -1;
         if (depth_32f.empty() || depth_32f.type() != CV_32FC1) {
@@ -383,7 +401,20 @@ public:
             const float *row = depth_32f.ptr<float>(v);
             for (int u = 0; u < depth_32f.cols; u += stride) {
                 const float d = row[u];
-                if (!std::isfinite(d) || d < min_range_m || d > max_range_m) {
+                if (!std::isfinite(d) || d < min_range_m) {
+                    continue;
+                }
+
+                // Free-space raycast carving (erases transient neural hallucinations along open rays including sky!)
+                if (carve_free_space) {
+                    const Eigen::Vector3d dir_opt((u - cx) / fx, (v - cy) / fy, 1.0);
+                    const Eigen::Vector3d dir_enu = (R_enu_opt * dir_opt).normalized();
+                    const double t_end = std::min(static_cast<double>(d) - 1.5, max_range_m);
+                    for (double t = 2.5; t < t_end; t += 0.85) {
+                        clear_voxel_world(cam_pos + dir_enu * t, 0.28f);
+                    }
+                }
+                if (d > max_range_m) {
                     continue;
                 }
 
@@ -400,7 +431,7 @@ public:
                     }
                 }
                 const bool in_fwd_cone =
-                    (std::abs(u - cx) <= depth_32f.cols * 0.34) &&
+                    (std::abs(u - cx) <= depth_32f.cols * fwd_cone_half_frac) &&
                     (p_enu.z() >= drone_pos_enu.z() - 2.2) &&
                     (p_enu.z() <= drone_pos_enu.z() + 2.8);
                 if (in_fwd_cone && d < min_d) {
@@ -408,9 +439,16 @@ public:
                     if (out_min_u) *out_min_u = u;
                     if (out_min_v) *out_min_v = v;
                 }
-                mark_occupied_world(p_enu, 0.90f);
+                mark_occupied_world(p_enu, occ_weight, frame_stamp);
                 if (out_pts != nullptr && ((pt_step++ % 3) == 0)) {
-                    out_pts->push_back(p_enu);
+                    if (!carve_free_space) {
+                        out_pts->push_back(p_enu);
+                    } else {
+                        int ix, iy, iz;
+                        if (world_to_idx(p_enu, ix, iy, iz) && is_occupied(ix, iy, iz, 0.70f)) {
+                            out_pts->push_back(p_enu);
+                        }
+                    }
                 }
             }
         }
@@ -431,11 +469,13 @@ private:
     double origin_x_ = 0.0, origin_y_ = 0.0, origin_z_ = 0.0;
     std::vector<float> grid_;
     std::vector<float> tmp_;
+    std::vector<uint32_t> hit_stamp_;
+    uint32_t frame_seq_ = 0u;
     DemGrid dem_;
 };
 
-// Calibrate MiDaS relative inverse depth (higher = closer) to metric depth (m)
-// using expected flat-ground depth on lower image rows + robust median scale EMA.
+// Calibrate MiDaS affine relative inverse depth (r = scale / Z + shift, higher = closer)
+// to metric depth (m) using sky-row shift anchoring + MTF-01 ToF flat-ground scale EMA.
 inline cv::Mat align_mono_depth_to_metric(
     const cv::Mat &inv_depth_32f,
     double drone_alt_m,
@@ -444,21 +484,102 @@ inline cv::Mat align_mono_depth_to_metric(
     double cy,
     double &ema_scale,
     double min_depth_m = 0.8,
-    double max_depth_m = 30.0)
+    double max_depth_m = 30.0,
+    double *ema_shift = nullptr)
 {
     cv::Mat out(inv_depth_32f.size(), CV_32FC1, cv::Scalar(static_cast<float>(max_depth_m)));
     if (inv_depth_32f.empty() || drone_alt_m < 0.8 || fy <= 1.0) {
         return out;
     }
 
-    std::vector<double> ratios;
+    if (ema_shift != nullptr) {
+        // 2-parameter ground-row linear regression: inv_z = a * r + c
+        // Recovers exact MiDaS scale & shift on open terrain and holds steady over dense canopies.
+        const int y0 = static_cast<int>(inv_depth_32f.rows * 0.62);
+        const int y1 = static_cast<int>(inv_depth_32f.rows * 0.94);
+        std::vector<double> rs, izs;
+        rs.reserve(64);
+        izs.reserve(64);
+        std::vector<double> row_vals;
+        row_vals.reserve(inv_depth_32f.cols / 4 + 1);
+        for (int y = y0; y < y1; y += 2) {
+            const double ray_angle_down = std::atan2(static_cast<double>(y) - cy, fy) - pitch_rad;
+            if (ray_angle_down < 0.12) continue;
+            const double z_exp = drone_alt_m / std::sin(ray_angle_down);
+            if (z_exp < 2.0 || z_exp > 35.0) continue;
+            row_vals.clear();
+            const float *row = inv_depth_32f.ptr<float>(y);
+            for (int x = 0; x < inv_depth_32f.cols; x += 4) {
+                const float r = row[x];
+                if (std::isfinite(r) && r > 1e-3f) row_vals.push_back(static_cast<double>(r));
+            }
+            if (row_vals.size() >= 8) {
+                std::nth_element(row_vals.begin(), row_vals.begin() + row_vals.size() / 2, row_vals.end());
+                rs.push_back(row_vals[row_vals.size() / 2]);
+                izs.push_back(1.0 / z_exp);
+            }
+        }
+        if (rs.size() >= 8) {
+            double mean_r = 0.0, mean_iz = 0.0;
+            for (std::size_t i = 0; i < rs.size(); ++i) {
+                mean_r += rs[i];
+                mean_iz += izs[i];
+            }
+            mean_r /= static_cast<double>(rs.size());
+            mean_iz /= static_cast<double>(izs.size());
+            double var_r = 0.0, var_iz = 0.0, cov = 0.0;
+            for (std::size_t i = 0; i < rs.size(); ++i) {
+                const double dr = rs[i] - mean_r;
+                const double diz = izs[i] - mean_iz;
+                var_r += dr * dr;
+                var_iz += diz * diz;
+                cov += dr * diz;
+            }
+            if (var_r > 1e-4 && var_iz > 1e-10) {
+                const double corr = cov / std::sqrt(var_r * var_iz);
+                if (corr > 0.60) {
+                    const double a_obs = cov / var_r;
+                    const double c_obs = mean_iz - a_obs * mean_r;
+                    if (a_obs > 1e-5 && a_obs < 5.0) {
+                        const double scale_obs = std::clamp(1.0 / a_obs, 0.2, 50000.0);
+                        const double shift_obs = -c_obs / a_obs;
+                        ema_scale = (ema_scale <= 0.0) ? scale_obs : (0.85 * ema_scale + 0.15 * scale_obs);
+                        *ema_shift = (*ema_shift < -1e8) ? shift_obs : (0.85 * (*ema_shift) + 0.15 * shift_obs);
+                    }
+                }
+            }
+        }
+        const double scale = (ema_scale > 0.0) ? ema_scale : 2500.0;
+        const double shift = (*ema_shift > -1e8) ? *ema_shift : 500.0;
+        const double min_r_adj = scale / std::max(1.0, max_depth_m);
+        for (int y = 0; y < inv_depth_32f.rows; ++y) {
+            const float *in_r = inv_depth_32f.ptr<float>(y);
+            float *out_r = out.ptr<float>(y);
+            for (int x = 0; x < inv_depth_32f.cols; ++x) {
+                const float val = in_r[x];
+                const double r_adj = static_cast<double>(val) - shift;
+                if (!std::isfinite(val) || r_adj <= min_r_adj) {
+                    out_r[x] = static_cast<float>(max_depth_m);
+                } else {
+                    const double z = scale / r_adj;
+                    out_r[x] = static_cast<float>(std::clamp(z, min_depth_m, max_depth_m));
+                }
+            }
+        }
+        return out;
+    }
+
+    // Legacy scale-only branch (ema_shift == nullptr)
     const int y0 = static_cast<int>(inv_depth_32f.rows * 0.68);
-    const int y1 = static_cast<int>(inv_depth_32f.rows * 0.90);
-    ratios.reserve(1200);
+    const int y1 = static_cast<int>(inv_depth_32f.rows * 0.92);
+    std::vector<double> gnd_r;
+    std::vector<double> gnd_z;
+    gnd_r.reserve(1200);
+    gnd_z.reserve(1200);
 
     for (int y = y0; y < y1; y += 2) {
         const double ray_angle_down = std::atan2(static_cast<double>(y) - cy, fy) - pitch_rad;
-        if (ray_angle_down < 0.10) continue;
+        if (ray_angle_down < 0.12) continue;
         const double z_expected = drone_alt_m / std::sin(ray_angle_down);
         if (z_expected < 1.5 || z_expected > 28.0) continue;
 
@@ -466,11 +587,17 @@ inline cv::Mat align_mono_depth_to_metric(
         for (int x = 0; x < inv_depth_32f.cols; x += 4) {
             const float r = row[x];
             if (std::isfinite(r) && r > 1e-3f) {
-                ratios.push_back(static_cast<double>(r) * z_expected);
+                gnd_r.push_back(static_cast<double>(r));
+                gnd_z.push_back(z_expected);
             }
         }
     }
 
+    std::vector<double> ratios;
+    ratios.reserve(gnd_r.size());
+    for (std::size_t i = 0; i < gnd_r.size(); ++i) {
+        ratios.push_back(std::max(1e-3, gnd_r[i]) * gnd_z[i]);
+    }
     if (ratios.size() >= 16) {
         std::nth_element(ratios.begin(), ratios.begin() + ratios.size() / 2, ratios.end());
         const double med_scale = std::clamp(ratios[ratios.size() / 2], 0.5, 5000.0);
@@ -481,17 +608,75 @@ inline cv::Mat align_mono_depth_to_metric(
         }
     }
     const double scale = (ema_scale > 0.0) ? ema_scale : 120.0;
+    const double min_r_adj = scale / std::max(1.0, max_depth_m);
 
     for (int y = 0; y < inv_depth_32f.rows; ++y) {
         const float *in_r = inv_depth_32f.ptr<float>(y);
         float *out_r = out.ptr<float>(y);
         for (int x = 0; x < inv_depth_32f.cols; ++x) {
             const float val = in_r[x];
-            if (!std::isfinite(val) || val <= 1e-3f) {
+            const double r_adj = static_cast<double>(val);
+            if (!std::isfinite(val) || r_adj <= min_r_adj) {
                 out_r[x] = static_cast<float>(max_depth_m);
             } else {
-                const double z = scale / static_cast<double>(val);
+                const double z = scale / r_adj;
                 out_r[x] = static_cast<float>(std::clamp(z, min_depth_m, max_depth_m));
+            }
+        }
+    }
+    return out;
+}
+
+// Bounded scale-only MTF-01 ToF refinement for metric inverse-depth student models (zero shift jitter).
+inline cv::Mat calibrate_metric_inv_depth_tof(
+    const cv::Mat &inv_depth_32f,
+    double drone_alt_m,
+    double pitch_rad,
+    double fy,
+    double cy,
+    double &ema_gain,
+    double min_depth_m = 1.0,
+    double max_depth_m = 36.0)
+{
+    cv::Mat out(inv_depth_32f.size(), CV_32FC1, cv::Scalar(static_cast<float>(max_depth_m)));
+    if (inv_depth_32f.empty() || fy <= 1.0) {
+        return out;
+    }
+    if (drone_alt_m >= 1.2) {
+        const int y0 = static_cast<int>(inv_depth_32f.rows * 0.68);
+        const int y1 = static_cast<int>(inv_depth_32f.rows * 0.92);
+        std::vector<double> ratios;
+        ratios.reserve(600);
+        for (int y = y0; y < y1; y += 3) {
+            const double ray_angle_down = std::atan2(static_cast<double>(y) - cy, fy) - pitch_rad;
+            if (ray_angle_down < 0.12) continue;
+            const double z_exp = drone_alt_m / std::sin(ray_angle_down);
+            if (z_exp < 2.0 || z_exp > 24.0) continue;
+            const float *row = inv_depth_32f.ptr<float>(y);
+            for (int x = 0; x < inv_depth_32f.cols; x += 6) {
+                const float r = row[x];
+                if (std::isfinite(r) && r > 0.02f) {
+                    ratios.push_back(static_cast<double>(r) * z_exp);
+                }
+            }
+        }
+        if (ratios.size() >= 16) {
+            std::nth_element(ratios.begin(), ratios.begin() + ratios.size() / 2, ratios.end());
+            const double med_gain = std::clamp(ratios[ratios.size() / 2], 0.80, 1.25);
+            ema_gain = 0.90 * ema_gain + 0.10 * med_gain;
+        }
+    }
+    const double gain = std::clamp(ema_gain, 0.80, 1.25);
+    const double min_val = gain / std::max(1.0, max_depth_m);
+    for (int y = 0; y < inv_depth_32f.rows; ++y) {
+        const float *in_r = inv_depth_32f.ptr<float>(y);
+        float *out_r = out.ptr<float>(y);
+        for (int x = 0; x < inv_depth_32f.cols; ++x) {
+            const float val = in_r[x];
+            if (!std::isfinite(val) || val <= min_val) {
+                out_r[x] = static_cast<float>(max_depth_m);
+            } else {
+                out_r[x] = static_cast<float>(std::clamp(gain / static_cast<double>(val), min_depth_m, max_depth_m));
             }
         }
     }
@@ -617,6 +802,158 @@ inline std::vector<Eigen::Vector3d> resample_catmull_rom_3d_safe(
     return out;
 }
 // Implements Battlefield NOE + Canopy Pop-Over doctrine.
+// EGO-Planner-style Uniform Cubic B-Spline trajectory optimizer (C2 continuous, closed-form gradients).
+// Minimizes elastic minimum-jerk curvature + O(1) distance-field obstacle push + DEM ground clearance.
+inline std::vector<Eigen::Vector3d> optimize_ego_bspline_3d(
+    const std::vector<Eigen::Vector3d> &raw,
+    const LocalVoxelMap3D &map,
+    const std::vector<uint8_t> &eff_dist,
+    int inflate_xy,
+    double min_alt_agl = 2.6,
+    double ctrl_spacing = 2.2,
+    double eval_spacing = 1.0,
+    int iters = 24,
+    const Eigen::Vector3d *init_vel_enu = nullptr)
+{
+    if (raw.size() < 4) return raw;
+    constexpr int NX = LocalVoxelMap3D::NX;
+    constexpr int NY = LocalVoxelMap3D::NY;
+    constexpr int NZ = LocalVoxelMap3D::NZ;
+    constexpr double RES = LocalVoxelMap3D::RES;
+
+    auto sample_dist_m = [&](const Eigen::Vector3d &pw) -> double {
+        int ix, iy, iz;
+        if (!map.world_to_idx(pw, ix, iy, iz)) return 10.0;
+        const uint8_t d = eff_dist[iz * NX * NY + iy * NX + ix];
+        return static_cast<double>(d) * RES;
+    };
+
+    auto sample_dist_grad = [&](const Eigen::Vector3d &pw) -> Eigen::Vector3d {
+        int ix, iy, iz;
+        if (!map.world_to_idx(pw, ix, iy, iz)) return Eigen::Vector3d::Zero();
+        auto at = [&](int x, int y, int z) -> double {
+            x = std::clamp(x, 0, NX - 1);
+            y = std::clamp(y, 0, NY - 1);
+            z = std::clamp(z, 0, NZ - 1);
+            return static_cast<double>(eff_dist[z * NX * NY + y * NX + x]);
+        };
+        Eigen::Vector3d g(
+            at(ix + 1, iy, iz) - at(ix - 1, iy, iz),
+            at(ix, iy + 1, iz) - at(ix, iy - 1, iz),
+            at(ix, iy, iz + 1) - at(ix, iy, iz - 1));
+        const double gn = g.norm();
+        return (gn > 1e-4) ? Eigen::Vector3d(g / gn) : Eigen::Vector3d::Zero();
+    };
+
+    // 1. Subsample control points along raw A* path
+    std::vector<Eigen::Vector3d> Q;
+    Q.push_back(raw.front());
+    for (std::size_t i = 1; i + 1 < raw.size(); ++i) {
+        if ((raw[i] - Q.back()).norm() >= ctrl_spacing) {
+            Q.push_back(raw[i]);
+        }
+    }
+    Q.push_back(raw.back());
+    if (Q.size() < 4) return raw;
+
+    const std::size_t M = Q.size();
+    bool lock_tangent = false;
+    if (init_vel_enu != nullptr && init_vel_enu->norm() > 1.0 && M >= 5) {
+        lock_tangent = true;
+        Q[1] = Q[0] + init_vel_enu->normalized() * ctrl_spacing;
+        const double z1_floor = map.ground_z(Q[1].x(), Q[1].y()) + min_alt_agl;
+        if (Q[1].z() < z1_floor) Q[1].z() = z1_floor;
+    }
+    const std::size_t opt_start = lock_tangent ? 2 : 1;
+    const double d_safe = static_cast<double>(std::max(1, inflate_xy)) * RES + 0.9;
+    std::vector<Eigen::Vector3d> grad(M, Eigen::Vector3d::Zero());
+    std::vector<Eigen::Vector3d> vel(M, Eigen::Vector3d::Zero());
+
+    // 2. Momentum gradient descent on J = w_smooth * J_jerk + w_obs * J_obs + w_gnd * J_gnd
+    constexpr double w_smooth = 1.8;
+    constexpr double w_obs = 1.6;
+    constexpr double w_gnd = 2.4;
+    constexpr double lr = 0.085;
+    constexpr double beta = 0.52;
+
+    for (int it = 0; it < iters; ++it) {
+        std::fill(grad.begin(), grad.end(), Eigen::Vector3d::Zero());
+
+        // Elastic minimum-jerk term: sum ||Q[i+3] - 3 Q[i+2] + 3 Q[i+1] - Q[i]||^2
+        for (std::size_t i = 0; i + 3 < M; ++i) {
+            const Eigen::Vector3d j = Q[i + 3] - 3.0 * Q[i + 2] + 3.0 * Q[i + 1] - Q[i];
+            grad[i]     += (-2.0 * w_smooth) * j;
+            grad[i + 1] += ( 6.0 * w_smooth) * j;
+            grad[i + 2] += (-6.0 * w_smooth) * j;
+            grad[i + 3] += ( 2.0 * w_smooth) * j;
+        }
+
+        // Obstacle push + DEM ground clearance (interior points only)
+        for (std::size_t i = opt_start; i + 1 < M; ++i) {
+            const double d = sample_dist_m(Q[i]);
+            if (d < d_safe) {
+                const Eigen::Vector3d dir = sample_dist_grad(Q[i]);
+                grad[i] -= (2.0 * w_obs * (d_safe - d)) * dir;
+            }
+            const double z_min = map.ground_z(Q[i].x(), Q[i].y()) + min_alt_agl;
+            if (Q[i].z() < z_min) {
+                grad[i].z() -= 2.0 * w_gnd * (z_min - Q[i].z());
+            }
+        }
+
+        // Keep start/end anchored (and tangent Q[1] locked when init_vel_enu is provided)
+        for (std::size_t i = opt_start; i + 1 < M; ++i) {
+            vel[i] = beta * vel[i] - lr * grad[i];
+            const double vn = vel[i].norm();
+            if (vn > 0.35) vel[i] *= (0.35 / vn);
+            Q[i] += vel[i];
+            const double z_floor = map.ground_z(Q[i].x(), Q[i].y()) + min_alt_agl;
+            if (Q[i].z() < z_floor) Q[i].z() = z_floor;
+        }
+    }
+
+    // 3. Evaluate Uniform Cubic B-Spline (C2 continuous) with clamped endpoints
+    std::vector<Eigen::Vector3d> Qp;
+    Qp.reserve(M + 4);
+    Qp.push_back(Q.front());
+    Qp.push_back(Q.front());
+    for (const auto &pt : Q) Qp.push_back(pt);
+    Qp.push_back(Q.back());
+    Qp.push_back(Q.back());
+
+    std::vector<Eigen::Vector3d> out;
+    out.reserve(M * 3);
+    const std::size_t n_seg = Qp.size() - 3;
+    for (std::size_t i = 0; i < n_seg; ++i) {
+        const Eigen::Vector3d &p0 = Qp[i];
+        const Eigen::Vector3d &p1 = Qp[i + 1];
+        const Eigen::Vector3d &p2 = Qp[i + 2];
+        const Eigen::Vector3d &p3 = Qp[i + 3];
+        const double seg_len = (p2 - p1).norm();
+        const int steps = std::max(1, static_cast<int>(std::ceil(seg_len / std::max(0.4, eval_spacing))));
+        for (int s = 0; s < steps; ++s) {
+            const double u = static_cast<double>(s) / static_cast<double>(steps);
+            const double u2 = u * u;
+            const double u3 = u2 * u;
+            const double b0 = (-u3 + 3.0 * u2 - 3.0 * u + 1.0) / 6.0;
+            const double b1 = (3.0 * u3 - 6.0 * u2 + 4.0) / 6.0;
+            const double b2 = (-3.0 * u3 + 3.0 * u2 + 3.0 * u + 1.0) / 6.0;
+            const double b3 = u3 / 6.0;
+            const Eigen::Vector3d pt = b0 * p0 + b1 * p1 + b2 * p2 + b3 * p3;
+            if (sample_dist_m(pt) <= 0.01) {
+                return {};  // trigger safe fallback if any sample enters an occupied cell
+            }
+            if (out.empty() || (pt - out.back()).norm() >= 0.35) {
+                out.push_back(pt);
+            }
+        }
+    }
+    if (out.empty() || (Q.back() - out.back()).norm() > 0.2) {
+        out.push_back(Q.back());
+    }
+    return out;
+}
+
 inline std::vector<Eigen::Vector3d> plan_3d_astar(
     const LocalVoxelMap3D &map,
     const Eigen::Vector3d &start_enu,
@@ -625,7 +962,8 @@ inline std::vector<Eigen::Vector3d> plan_3d_astar(
     double max_alt_agl = 28.0,
     int inflate_xy = 2,
     int inflate_z = 1,
-    double noe_alt_agl = 5.8)
+    double noe_alt_agl = 5.8,
+    const Eigen::Vector3d *init_vel_enu = nullptr)
 {
     constexpr int NX = LocalVoxelMap3D::NX;
     constexpr int NY = LocalVoxelMap3D::NY;
@@ -644,7 +982,7 @@ inline std::vector<Eigen::Vector3d> plan_3d_astar(
     if (dxy_n > 28.0) {
         const Eigen::Vector2d lxy = start_enu.head<2>() + dxy * (28.0 / dxy_n);
         const double g_noe = map.ground_z(lxy.x(), lxy.y()) + noe_alt_agl;
-        const double lz = std::clamp(g_noe, start_enu.z() - 10.0, start_enu.z() + 10.0);
+        const double lz = std::clamp(g_noe, start_enu.z() - 4.5, start_enu.z() + 5.5);
         local_goal = Eigen::Vector3d(lxy.x(), lxy.y(), lz);
     }
 
@@ -803,6 +1141,10 @@ inline std::vector<Eigen::Vector3d> plan_3d_astar(
         return {start_enu, start_enu + Eigen::Vector3d(0.0, 0.0, 6.0)};
     }
     const auto smoothed = smooth_path_3d_safe(path, map, eff_dist, inflate_xy, min_alt_agl);
+    const auto bspline = optimize_ego_bspline_3d(smoothed, map, eff_dist, inflate_xy, min_alt_agl, 2.2, 1.0, 24, init_vel_enu);
+    if (bspline.size() >= 2) {
+        return bspline;
+    }
     return resample_catmull_rom_3d_safe(smoothed, map, eff_dist, inflate_xy, min_alt_agl, 1.2);
 }
 
