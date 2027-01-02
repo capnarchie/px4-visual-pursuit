@@ -1,11 +1,49 @@
 import json
 import os
+import re
 import shutil
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+
+def _prepare_fast_baylands_dir() -> str:
+    """Cache hardlinked Baylands DAEs with 512x512 textures to stay inside Vega 6 VRAM."""
+    src_media = '/home/dev/.gz/fuel/fuel.gazebosim.org/openrobotics/models/baylands/3/media'
+    dst_media = os.path.expanduser('~/.cache/baylands_fast/media')
+    src_tex = os.path.join(src_media, 'Textures')
+    dst_tex = os.path.join(dst_media, 'Textures')
+    os.makedirs(dst_tex, exist_ok=True)
+
+    for dae_name in ('baylands_01.DAE', 'baylands_02.DAE', 'baylands_03.DAE'):
+        src_dae = os.path.join(src_media, dae_name)
+        dst_dae = os.path.join(dst_media, dae_name)
+        if not os.path.exists(dst_dae):
+            try:
+                os.link(src_dae, dst_dae)
+            except OSError:
+                shutil.copyfile(src_dae, dst_dae)
+
+    if os.path.isdir(src_tex):
+        from PIL import Image as PILImage
+        resample = getattr(PILImage, 'Resampling', PILImage).LANCZOS
+        for fname in os.listdir(src_tex):
+            src_f = os.path.join(src_tex, fname)
+            dst_f = os.path.join(dst_tex, fname)
+            if not os.path.isfile(src_f) or os.path.isfile(dst_f):
+                continue
+            try:
+                with PILImage.open(src_f) as im:
+                    if im.width > 512 or im.height > 512:
+                        im.thumbnail((512, 512), resample)
+                        im.save(dst_f)
+                    else:
+                        shutil.copyfile(src_f, dst_f)
+            except Exception:
+                shutil.copyfile(src_f, dst_f)
+    return dst_media
 
 
 def launch_setup(context, *args, **kwargs):
@@ -26,6 +64,9 @@ def launch_setup(context, *args, **kwargs):
     ew_spoof_start_s = float(LaunchConfiguration('ew_spoof_start_s').perform(context))
     camera_fps = int(float(LaunchConfiguration('camera_fps').perform(context)))
     viz_rate_hz = float(LaunchConfiguration('viz_rate_hz').perform(context))
+    enable_chase = LaunchConfiguration('enable_chase').perform(context) in ['1', 'true', 'True']
+    fast_scene = LaunchConfiguration('fast_scene').perform(context) in ['1', 'true', 'True']
+    physics_hz = int(float(LaunchConfiguration('physics_hz').perform(context)))
 
     fd_bay_int8 = os.path.join(repo_root, 'models', 'fastdepth_baylands_int8.xml')
     fd_int8 = os.path.join(repo_root, 'models', 'fastdepth_int8.xml')
@@ -70,61 +111,103 @@ def launch_setup(context, *args, **kwargs):
 
     src_world = os.path.join(pkg_bringup, 'worlds', 'baylands_mission.sdf')
     dst_world = os.path.join(px4_worlds, 'baylands_mission.sdf')
-    shutil.copyfile(src_world, dst_world)
+    with open(src_world, 'r', encoding='utf-8') as wf:
+        world_txt = wf.read()
+    # Align physics tick cleanly to an exact multiple of 60 Hz (default 180 Hz = 3x60 Hz at >=50 FPS)
+    eff_phys_hz = physics_hz if physics_hz > 0 else (180 if camera_fps >= 50 else 250)
+    if eff_phys_hz != 250:
+        world_txt = world_txt.replace(
+            '<max_step_size>0.004</max_step_size>',
+            f'<max_step_size>{1.0 / float(eff_phys_hz):.9f}</max_step_size>',
+        ).replace(
+            '<real_time_update_rate>250</real_time_update_rate>',
+            f'<real_time_update_rate>{eff_phys_hz}</real_time_update_rate>',
+        )
+    if fast_scene:
+        world_txt = world_txt.replace('<clouds>true</clouds>', '<clouds>false</clouds>')
+        static_water = (
+            '<model name="coast_water_static">\n'
+            '      <static>true</static>\n'
+            '      <pose>205 155 -3.0 0 0 0</pose>\n'
+            '      <link name="link">\n'
+            '        <visual name="water_plane">\n'
+            '          <geometry><plane><normal>0 0 1</normal><size>1400 1400</size></plane></geometry>\n'
+            '          <material>\n'
+            '            <ambient>0.14 0.28 0.34 1</ambient>\n'
+            '            <diffuse>0.14 0.28 0.34 1</diffuse>\n'
+            '            <specular>0.08 0.12 0.14 1</specular>\n'
+            '          </material>\n'
+            '        </visual>\n'
+            '      </link>\n'
+            '    </model>'
+        )
+        world_txt = re.sub(
+            r'<include>\s*<uri>https://fuel\.gazebosim\.org/1\.0/OpenRobotics/models/Coast Water</uri>.*?</include>',
+            static_water,
+            world_txt,
+            flags=re.DOTALL,
+        )
+        fast_media_dir = _prepare_fast_baylands_dir()
+        orig_media_uri = 'file:///home/dev/.gz/fuel/fuel.gazebosim.org/openrobotics/models/baylands/3/media'
+        for dae_name in ('baylands_01.DAE', 'baylands_02.DAE', 'baylands_03.DAE'):
+            world_txt = world_txt.replace(
+                f'{orig_media_uri}/{dae_name}',
+                f'file://{fast_media_dir}/{dae_name}',
+            )
+    with open(dst_world, 'w', encoding='utf-8') as wf:
+        wf.write(world_txt)
 
     model_search_prefix = bringup_models
-    if camera_fps >= 50:
-        override_root = '/tmp/x500_valley_60fps'
+    if depth_source == 'mono_openvino' or camera_fps >= 50 or not enable_chase:
+        override_root = '/tmp/x500_valley_override'
         override_dir = os.path.join(override_root, 'x500_valley')
         os.makedirs(override_dir, exist_ok=True)
         shutil.copyfile(os.path.join(bringup_models, 'x500_valley', 'model.config'), os.path.join(override_dir, 'model.config'))
         with open(os.path.join(bringup_models, 'x500_valley', 'model.sdf'), 'r', encoding='utf-8') as fh:
             sdf_txt = fh.read()
-        # Bump sensor update rates cleanly for sim-time 60 FPS capture without duplicating SDF in git
-        sdf_txt = sdf_txt.replace(
-            '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_rgb</topic>',
-            '<update_rate>60</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_rgb</topic>',
-        ).replace(
-            '<update_rate>15</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_depth</topic>',
-            '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_depth</topic>',
-        ).replace(
-            '<update_rate>5</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_down</topic>',
-            '<update_rate>10</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_down</topic>',
-        ).replace(
-            '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
-            '<update_rate>60</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
-        )
-        with open(os.path.join(override_dir, 'model.sdf'), 'w', encoding='utf-8') as fh:
-            fh.write(sdf_txt)
-        model_search_prefix = f"{override_root}:{bringup_models}"
-    elif depth_source == 'mono_openvino':
-        import re
-        override_root = '/tmp/x500_valley_mono'
-        override_dir = os.path.join(override_root, 'x500_valley')
-        os.makedirs(override_dir, exist_ok=True)
-        shutil.copyfile(os.path.join(bringup_models, 'x500_valley', 'model.config'), os.path.join(override_dir, 'model.config'))
-        with open(os.path.join(bringup_models, 'x500_valley', 'model.sdf'), 'r', encoding='utf-8') as fh:
-            sdf_txt = fh.read()
-        # Strip unused depth_camera completely in mono mode to reclaim GPU/CPU & DDS bandwidth
-        sdf_txt = re.sub(r'\s*<sensor name="valley_depth_cam" type="depth_camera">.*?</sensor>', '', sdf_txt, flags=re.DOTALL)
-        # Trim far-clip planes, add FPV uptilt on forward mono cam, and scale chase cam to 480x270 @ 20 Hz
-        mono_pitch = -0.383972 if cruise_speed > 22.0 else -0.244346
-        sdf_txt = sdf_txt.replace(
-            '<sensor name="valley_rgb_cam" type="camera">\n        <pose>0 0 0 0 0 0</pose>',
-            f'<sensor name="valley_rgb_cam" type="camera">\n        <pose>0 0 0 0 {mono_pitch:.6f} 0</pose>',
-        ).replace(
-            '<far>400.0</far>', '<far>180.0</far>',
-        ).replace(
-            '<far>250.0</far>', '<far>120.0</far>',
-        ).replace(
-            '<width>640</width>\n            <height>360</height>',
-            '<width>480</width>\n            <height>270</height>',
-        ).replace(
-            '<far>500</far>', '<far>220</far>',
-        ).replace(
-            '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
-            '<update_rate>20</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
-        )
+        if depth_source == 'mono_openvino':
+            # Strip unused depth_camera completely in mono mode to reclaim GPU/CPU & DDS bandwidth
+            sdf_txt = re.sub(r'\s*<sensor name="valley_depth_cam" type="depth_camera">.*?</sensor>', '', sdf_txt, flags=re.DOTALL)
+            # 2-axis Roll+Pitch gimbal keeps camera 100% level to the horizon (no static uptilt needed)
+            sdf_txt = sdf_txt.replace(
+                '<far>400.0</far>', '<far>110.0</far>',
+            ).replace(
+                '<far>250.0</far>', '<far>80.0</far>',
+            ).replace(
+                '<width>640</width>\n            <height>360</height>',
+                '<width>320</width>\n            <height>180</height>',
+            ).replace(
+                '<far>500</far>', '<far>140</far>',
+            ).replace(
+                '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
+                '<update_rate>10</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
+            ).replace(
+                '<update_rate>5</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_down</topic>',
+                '<update_rate>2</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_down</topic>',
+            )
+            if camera_fps >= 50:
+                # Only bump valley_rgb in mono mode; keep valley_down at 2 Hz and chase_camera at 10 Hz
+                sdf_txt = sdf_txt.replace(
+                    '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_rgb</topic>',
+                    f'<update_rate>{camera_fps}</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_rgb</topic>',
+                )
+        else:
+            if camera_fps >= 50:
+                sdf_txt = sdf_txt.replace(
+                    '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_rgb</topic>',
+                    f'<update_rate>{camera_fps}</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_rgb</topic>',
+                ).replace(
+                    '<update_rate>15</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_depth</topic>',
+                    '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_depth</topic>',
+                ).replace(
+                    '<update_rate>5</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_down</topic>',
+                    '<update_rate>10</update_rate>\n        <visualize>false</visualize>\n        <topic>valley_down</topic>',
+                ).replace(
+                    '<update_rate>30</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
+                    f'<update_rate>{camera_fps}</update_rate>\n        <visualize>false</visualize>\n        <topic>chase_camera</topic>',
+                )
+        if not enable_chase:
+            sdf_txt = re.sub(r'\s*<sensor name="chase_imager" type="camera">.*?</sensor>', '', sdf_txt, flags=re.DOTALL)
         with open(os.path.join(override_dir, 'model.sdf'), 'w', encoding='utf-8') as fh:
             fh.write(sdf_txt)
         model_search_prefix = f"{override_root}:{bringup_models}"
@@ -200,7 +283,8 @@ def launch_setup(context, *args, **kwargs):
             'ew_spoof_rate_mps': 2.8,
             'use_yolo': True,
             'viz_rate_hz': viz_rate_hz,
-            'cam_pitch_rad': (-0.383972 if cruise_speed > 22.0 else -0.244346) if (depth_source == 'mono_openvino' and camera_fps < 50) else 0.0,
+            'cam_pitch_rad': 0.0,
+            'use_gimbal': True,
         }],
         output='screen',
     )
@@ -223,6 +307,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('headless', default_value='false'),
         DeclareLaunchArgument('view', default_value='true'),
+        DeclareLaunchArgument('enable_chase', default_value='true'),
+        DeclareLaunchArgument('fast_scene', default_value='true'),
+        DeclareLaunchArgument('physics_hz', default_value='0'),
         DeclareLaunchArgument('depth_source', default_value='rgbd'),
         DeclareLaunchArgument('mono_model', default_value='auto'),
         DeclareLaunchArgument('cruise_speed', default_value='12.0'),

@@ -314,3 +314,45 @@ TEST(VoxelPlanner3DTest, EgoBsplineRespectsInitialVelocityTangent)
         }
     }
 }
+
+TEST(VoxelPlanner3DTest, StraightDiagonalCorridorHasZeroStaircaseAndAvoidsTree)
+{
+    // 1) Clear diagonal 20 deg corridor (25m): max lateral deviation must be < 0.15m
+    LocalVoxelMap3D map;
+    map.reset(Eigen::Vector3d(10.0, 4.0, 9.0));
+    const Eigen::Vector3d start(0.0, 0.0, 9.0);
+    const double ang = 20.0 * M_PI / 180.0;
+    const Eigen::Vector3d goal(25.0 * std::cos(ang), 25.0 * std::sin(ang), 9.0);
+    const auto straight = plan_3d_astar(map, start, goal, 2.5, 22.0, 2, 1, 9.0, nullptr);
+    ASSERT_GE(straight.size(), 5u);
+    const Eigen::Vector2d dir = (goal - start).head<2>().normalized();
+    double max_lat = 0.0;
+    for (const auto &pt : straight) {
+        const Eigen::Vector2d d = (pt - start).head<2>();
+        const double lat = std::abs(d.x() * (-dir.y()) + d.y() * dir.x());
+        max_lat = std::max(max_lat, lat);
+    }
+    EXPECT_LT(max_lat, 0.15);
+
+    // 2) Place a tree trunk directly on the diagonal midpoint: must detour cleanly
+    const Eigen::Vector3d mid = 0.5 * (start + goal);
+    for (double z = 2.0; z <= 14.0; z += 0.9) {
+        for (double dx = -0.9; dx <= 0.9; dx += 0.9) {
+            for (double dy = -0.9; dy <= 0.9; dy += 0.9) {
+                map.mark_occupied_world(Eigen::Vector3d(mid.x() + dx, mid.y() + dy, z), 2.0f);
+            }
+        }
+    }
+    const auto detour = plan_3d_astar(map, start, goal, 2.5, 22.0, 2, 1, 9.0, nullptr);
+    ASSERT_GE(detour.size(), 5u);
+    double detour_max_lat = 0.0;
+    for (const auto &pt : detour) {
+        int ix, iy, iz;
+        if (map.world_to_idx(pt, ix, iy, iz)) {
+            EXPECT_FALSE(map.is_occupied(ix, iy, iz));
+        }
+        const Eigen::Vector2d d = (pt - start).head<2>();
+        detour_max_lat = std::max(detour_max_lat, std::abs(d.x() * (-dir.y()) + d.y() * dir.x()));
+    }
+    EXPECT_GT(detour_max_lat, 1.0);
+}

@@ -328,6 +328,48 @@ class RobustTracker:
         return self.mode, self.bbox, self.conf, self.sim, self.ms, self.reason
 
 
+def _draw_panel(vis: np.ndarray, x1: int, y1: int, x2: int, y2: int, alpha: float = 0.58, color=(12, 16, 22)) -> None:
+    h, w = vis.shape[:2]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(w, x2), min(h, y2)
+    if x2 <= x1 or y2 <= y1:
+        return
+    roi = vis[y1:y2, x1:x2]
+    overlay = np.empty_like(roi)
+    overlay[:] = color
+    cv2.addWeighted(overlay, alpha, roi, 1.0 - alpha, 0.0, roi)
+
+
+def _draw_text(
+    vis: np.ndarray,
+    text: str,
+    org: Tuple[int, int],
+    scale: float,
+    color: Tuple[int, int, int],
+    thickness: int = 1,
+) -> None:
+    cv2.putText(vis, text, (org[0] + 1, org[1] + 1), cv2.FONT_HERSHEY_DUPLEX, scale, (0, 0, 0), thickness + 1, cv2.LINE_AA)
+    cv2.putText(vis, text, org, cv2.FONT_HERSHEY_DUPLEX, scale, color, thickness, cv2.LINE_AA)
+
+
+def _draw_brackets(
+    vis: np.ndarray, x: int, y: int, bw: int, bh: int, color: Tuple[int, int, int], thickness: int = 2
+) -> None:
+    seg = max(8, min(bw, bh) // 4)
+    x2, y2 = x + bw, y + bh
+    # Subtle inner fill
+    _draw_panel(vis, x, y, x2, y2, alpha=0.08, color=color)
+    # 4 corner brackets
+    for px, py, dx, dy in (
+        (x, y, seg, seg),
+        (x2, y, -seg, seg),
+        (x, y2, seg, -seg),
+        (x2, y2, -seg, -seg),
+    ):
+        cv2.line(vis, (px, py), (px + dx, py), color, thickness, cv2.LINE_AA)
+        cv2.line(vis, (px, py), (px, py + dy), color, thickness, cv2.LINE_AA)
+
+
 def _draw_hud(
     frame: np.ndarray,
     mode: str,
@@ -340,30 +382,56 @@ def _draw_hud(
 ) -> np.ndarray:
     vis = frame.copy()
     h, w = vis.shape[:2]
+
+    # Top translucent status strip
+    _draw_panel(vis, 0, 0, w, 34, alpha=0.60)
+    if mode == "LOCKED":
+        badge_col = (60, 235, 110)
+        badge_txt = "LOCKED"
+        right_txt = f"{ms:.1f} ms"
+    elif mode == "COASTING":
+        badge_col = (0, 190, 255)
+        badge_txt = f"COASTING [{reason}]"
+        right_txt = f"{ms:.1f} ms"
+    else:
+        badge_col = (0, 220, 255)
+        badge_txt = "READY"
+        right_txt = f"BOX {box_size}px"
+
+    # Colored status dot + badge text
+    cv2.circle(vis, (14, 17), 5, badge_col, -1, cv2.LINE_AA)
+    _draw_text(vis, badge_txt, (26, 22), 0.52, badge_col, 1)
+
+    hint = "L-Click: Lock  |  R-Click / R: Reset  |  Q: Quit"
+    hw, _ = cv2.getTextSize(hint, cv2.FONT_HERSHEY_DUPLEX, 0.42, 1)[0]
+    if w >= 520:
+        _draw_text(vis, hint, (w - hw - 110, 21), 0.42, (215, 220, 228), 1)
+    rw, _ = cv2.getTextSize(right_txt, cv2.FONT_HERSHEY_DUPLEX, 0.44, 1)[0]
+    _draw_text(vis, right_txt, (w - rw - 12, 21), 0.44, (240, 245, 250), 1)
+
+    # Target brackets + floating dark pill label
     if mode in ("LOCKED", "COASTING"):
         x, y, bw, bh = [int(round(v)) for v in bbox]
-        if mode == "LOCKED":
-            color = (0, 255, 80)
-            label = f"LOCKED conf={conf:.2f} sim={sim:.2f} {ms:.1f}ms"
-        else:
-            color = (0, 180, 255)
-            label = f"COASTING [{reason}] conf={conf:.2f} sim={sim:.2f}"
-        cv2.rectangle(vis, (x, y), (x + bw, y + bh), color, 2 if mode == "LOCKED" else 1)
+        color = (60, 235, 110) if mode == "LOCKED" else (0, 190, 255)
+        _draw_brackets(vis, x, y, bw, bh, color, thickness=2)
+
         cx, cy = x + bw // 2, y + bh // 2
-        cv2.drawMarker(vis, (cx, cy), color, cv2.MARKER_CROSS, 14, 1)
-        cv2.putText(vis, label, (x, max(18, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 1, cv2.LINE_AA)
-    else:
-        cv2.putText(
-            vis,
-            f"CLICK TARGET TO LOCK (box={box_size}px) | R-click/'r'=reset | q=quit",
-            (10, 22),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            (0, 255, 255),
-            1,
-            cv2.LINE_AA,
-        )
-    cv2.putText(vis, f"{w}x{h}", (w - 80, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1, cv2.LINE_AA)
+        cv2.circle(vis, (cx, cy), 3, color, -1, cv2.LINE_AA)
+        cv2.drawMarker(vis, (cx, cy), color, cv2.MARKER_CROSS, 16, 1, cv2.LINE_AA)
+
+        label = f"CONF {conf:.2f}  |  SIM {sim:.2f}"
+        lw, lh = cv2.getTextSize(label, cv2.FONT_HERSHEY_DUPLEX, 0.44, 1)[0]
+        py = y - 10 if y - 28 > 34 else min(h - 10, y + bh + lh + 12)
+        px = max(6, min(w - lw - 16, x))
+        _draw_panel(vis, px - 4, py - lh - 6, px + lw + 8, py + 6, alpha=0.68)
+        cv2.rectangle(vis, (px - 4, py - lh - 6), (px - 1, py + 6), color, -1)
+        _draw_text(vis, label, (px + 2, py), 0.44, (245, 248, 252), 1)
+
+    # Bottom-right subtle telemetry pill
+    res_txt = f"{w}x{h}"
+    tw, th = cv2.getTextSize(res_txt, cv2.FONT_HERSHEY_DUPLEX, 0.40, 1)[0]
+    _draw_panel(vis, w - tw - 18, h - th - 14, w - 6, h - 4, alpha=0.52)
+    _draw_text(vis, res_txt, (w - tw - 12, h - 9), 0.40, (200, 208, 218), 1)
     return vis
 
 

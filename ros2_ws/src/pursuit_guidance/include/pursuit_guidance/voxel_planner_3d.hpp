@@ -114,6 +114,18 @@ public:
 
     LocalVoxelMap3D() : grid_(NX * NY * NZ, 0.0f), tmp_(NX * NY * NZ, 0.0f), hit_stamp_(NX * NY * NZ, 0u) {}
 
+    void copy_planning_snapshot_into(LocalVoxelMap3D &dst) const
+    {
+        dst.initialized_ = initialized_;
+        dst.origin_x_ = origin_x_;
+        dst.origin_y_ = origin_y_;
+        dst.origin_z_ = origin_z_;
+        if (dst.grid_.size() != grid_.size()) {
+            dst.grid_.resize(grid_.size());
+        }
+        std::copy(grid_.begin(), grid_.end(), dst.grid_.begin());
+    }
+
     void reset(const Eigen::Vector3d &center_enu)
     {
         origin_x_ = center_enu.x() - (NX * 0.5) * RES;
@@ -411,7 +423,7 @@ public:
                     const Eigen::Vector3d dir_enu = (R_enu_opt * dir_opt).normalized();
                     const double t_end = std::min(static_cast<double>(d) - 1.5, max_range_m);
                     for (double t = 2.5; t < t_end; t += 0.85) {
-                        clear_voxel_world(cam_pos + dir_enu * t, 0.28f);
+                        clear_voxel_world(cam_pos + dir_enu * t, 0.35f);
                     }
                 }
                 if (d > max_range_m) {
@@ -427,6 +439,10 @@ public:
                 if (ignore_ground) {
                     const double zg = dem_.sample(p_enu.x(), p_enu.y());
                     if (p_enu.z() < zg + ground_margin_m) {
+                        continue;
+                    }
+                    // Reject impossible high-sky neural hallucinations (>24m above DEM)
+                    if (carve_free_space && p_enu.z() > zg + 24.0) {
                         continue;
                     }
                 }
@@ -697,6 +713,85 @@ inline std::vector<Eigen::Vector3d> smooth_path_3d(const std::vector<Eigen::Vect
     return out;
 }
 
+// O(L / 0.45) segment collision + altitude check on precomputed distance field.
+inline bool is_segment_clear_3d(
+    const Eigen::Vector3d &a,
+    const Eigen::Vector3d &b,
+    const LocalVoxelMap3D &map,
+    const std::vector<uint8_t> &eff_dist,
+    int min_dist_vox,
+    double min_alt_agl = 2.6,
+    double max_alt_agl = 28.0)
+{
+    constexpr int NX = LocalVoxelMap3D::NX;
+    constexpr int NY = LocalVoxelMap3D::NY;
+    const double len = (b - a).norm();
+    const int steps = std::max(2, static_cast<int>(std::ceil(len / 0.80)));
+    for (int s = 0; s <= steps; ++s) {
+        const double u = static_cast<double>(s) / static_cast<double>(steps);
+        const Eigen::Vector3d pt = a + u * (b - a);
+        int ix, iy, iz;
+        if (!map.world_to_idx(pt, ix, iy, iz)) return false;
+        if (static_cast<int>(eff_dist[(iz * NY + iy) * NX + ix]) <= min_dist_vox) return false;
+        const double agl = pt.z() - map.ground_z(pt.x(), pt.y());
+        if (agl < min_alt_agl || agl > max_alt_agl) return false;
+    }
+    return true;
+}
+
+// Greedy line-of-sight string-pulling to erase discrete voxel staircases before B-spline smoothing.
+inline std::vector<Eigen::Vector3d> shortcut_path_3d_safe(
+    const std::vector<Eigen::Vector3d> &raw,
+    const LocalVoxelMap3D &map,
+    const std::vector<uint8_t> &eff_dist,
+    int inflate_xy,
+    double min_alt_agl = 2.6,
+    double max_alt_agl = 28.0,
+    double resample_m = 2.2)
+{
+    if (raw.size() <= 2) return raw;
+    std::vector<Eigen::Vector3d> anchors;
+    anchors.reserve(raw.size());
+    std::size_t anchor = 0;
+    anchors.push_back(raw.front());
+    while (anchor + 1 < raw.size()) {
+        std::size_t next = anchor + 1;
+        const std::size_t last = raw.size() - 1;
+        if (last > anchor + 1 &&
+            is_segment_clear_3d(raw[anchor], raw[last], map, eff_dist, inflate_xy + 1, min_alt_agl, max_alt_agl)) {
+            next = last;
+        } else if (last > anchor + 1) {
+            std::size_t lo = anchor + 1;
+            std::size_t hi = last - 1;
+            while (lo < hi) {
+                const std::size_t mid = lo + (hi - lo + 1) / 2;
+                if (is_segment_clear_3d(raw[anchor], raw[mid], map, eff_dist, inflate_xy + 1, min_alt_agl, max_alt_agl)) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            next = lo;
+        }
+        anchor = next;
+        anchors.push_back(raw[anchor]);
+    }
+    if (anchors.size() < 2) return raw;
+    // Uniformly resample minimal anchor polyline for evenly spaced B-spline control points
+    std::vector<Eigen::Vector3d> out;
+    out.push_back(anchors.front());
+    for (std::size_t i = 0; i + 1 < anchors.size(); ++i) {
+        const Eigen::Vector3d &p0 = anchors[i];
+        const Eigen::Vector3d &p1 = anchors[i + 1];
+        const double seg_len = (p1 - p0).norm();
+        const int steps = std::max(1, static_cast<int>(std::ceil(seg_len / std::max(0.8, resample_m))));
+        for (int s = 1; s <= steps; ++s) {
+            out.push_back(p0 + (static_cast<double>(s) / static_cast<double>(steps)) * (p1 - p0));
+        }
+    }
+    return out;
+}
+
 // Collision-checked 3D smoothing using precomputed O(1) distance field (point + half-edge checks).
 inline std::vector<Eigen::Vector3d> smooth_path_3d_safe(
     const std::vector<Eigen::Vector3d> &raw,
@@ -810,7 +905,7 @@ inline std::vector<Eigen::Vector3d> optimize_ego_bspline_3d(
     const std::vector<uint8_t> &eff_dist,
     int inflate_xy,
     double min_alt_agl = 2.6,
-    double ctrl_spacing = 2.2,
+    double ctrl_spacing = 2.8,
     double eval_spacing = 1.0,
     int iters = 24,
     const Eigen::Vector3d *init_vel_enu = nullptr)
@@ -869,15 +964,24 @@ inline std::vector<Eigen::Vector3d> optimize_ego_bspline_3d(
     std::vector<Eigen::Vector3d> grad(M, Eigen::Vector3d::Zero());
     std::vector<Eigen::Vector3d> vel(M, Eigen::Vector3d::Zero());
 
-    // 2. Momentum gradient descent on J = w_smooth * J_jerk + w_obs * J_obs + w_gnd * J_gnd
-    constexpr double w_smooth = 1.8;
-    constexpr double w_obs = 1.6;
+    // 2. Momentum gradient descent on J = w_acc * J_acc + w_smooth * J_jerk + w_obs * J_obs + w_gnd * J_gnd
+    constexpr double w_acc = 1.8;
+    constexpr double w_smooth = 1.6;
+    constexpr double w_obs = 1.9;
     constexpr double w_gnd = 2.4;
     constexpr double lr = 0.085;
     constexpr double beta = 0.52;
 
     for (int it = 0; it < iters; ++it) {
         std::fill(grad.begin(), grad.end(), Eigen::Vector3d::Zero());
+
+        // Elastic 2nd-order curvature/acceleration term pulls wide S-waves taut
+        for (std::size_t i = 1; i + 1 < M; ++i) {
+            const Eigen::Vector3d a = Q[i + 1] - 2.0 * Q[i] + Q[i - 1];
+            grad[i - 1] += ( 2.0 * w_acc) * a;
+            grad[i]     += (-4.0 * w_acc) * a;
+            grad[i + 1] += ( 2.0 * w_acc) * a;
+        }
 
         // Elastic minimum-jerk term: sum ||Q[i+3] - 3 Q[i+2] + 3 Q[i+1] - Q[i]||^2
         for (std::size_t i = 0; i + 3 < M; ++i) {
@@ -901,14 +1005,20 @@ inline std::vector<Eigen::Vector3d> optimize_ego_bspline_3d(
             }
         }
 
-        // Keep start/end anchored (and tangent Q[1] locked when init_vel_enu is provided)
+        // Keep start/end anchored (and revert any step that pulls a point into the inflated shell)
+        const double hard_clr_m = static_cast<double>(inflate_xy) * RES;
         for (std::size_t i = opt_start; i + 1 < M; ++i) {
+            const Eigen::Vector3d prev_q = Q[i];
             vel[i] = beta * vel[i] - lr * grad[i];
             const double vn = vel[i].norm();
             if (vn > 0.35) vel[i] *= (0.35 / vn);
             Q[i] += vel[i];
             const double z_floor = map.ground_z(Q[i].x(), Q[i].y()) + min_alt_agl;
             if (Q[i].z() < z_floor) Q[i].z() = z_floor;
+            if (sample_dist_m(Q[i]) <= hard_clr_m) {
+                Q[i] = prev_q;
+                vel[i].setZero();
+            }
         }
     }
 
@@ -1021,6 +1131,54 @@ inline std::vector<Eigen::Vector3d> plan_3d_astar(
                     }
                 }
             }
+        }
+    }
+
+    // Stage 1: Clear-corridor straight-line fast path (< 0.6 ms, 0 deg voxel staircase)
+    const Eigen::Vector3d direct_vec = local_goal - start_enu;
+    const double direct_len = direct_vec.norm();
+    if (direct_len >= 1.5 &&
+        is_segment_clear_3d(start_enu, local_goal, map, eff_dist, inflate_xy + 1, min_alt_agl, max_alt_agl)) {
+        const Eigen::Vector3d u_dir = direct_vec / direct_len;
+        bool use_hermite = false;
+        Eigen::Vector3d t0 = u_dir * direct_len;
+        Eigen::Vector3d t1 = u_dir * direct_len;
+        if (init_vel_enu != nullptr && init_vel_enu->norm() > 1.0) {
+            const Eigen::Vector3d u_vel = init_vel_enu->normalized();
+            const double c_ang = std::clamp(u_vel.dot(u_dir), -1.0, 1.0);
+            if (c_ang >= std::cos(35.0 * M_PI / 180.0) && c_ang < std::cos(15.0 * M_PI / 180.0)) {
+                use_hermite = true;
+                t0 = u_vel * direct_len;
+            }
+        }
+        const int n_pts = std::max(3, static_cast<int>(std::ceil(direct_len / 1.2)));
+        std::vector<Eigen::Vector3d> fast_path;
+        fast_path.reserve(static_cast<std::size_t>(n_pts + 1));
+        bool fast_ok = true;
+        for (int k = 0; k <= n_pts; ++k) {
+            const double u = static_cast<double>(k) / static_cast<double>(n_pts);
+            Eigen::Vector3d pt;
+            if (use_hermite) {
+                const double u2 = u * u, u3 = u2 * u;
+                const double h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+                const double h10 = u3 - 2.0 * u2 + u;
+                const double h01 = -2.0 * u3 + 3.0 * u2;
+                const double h11 = u3 - u2;
+                pt = h00 * start_enu + h10 * t0 + h01 * local_goal + h11 * t1;
+            } else {
+                pt = start_enu + u * direct_vec;
+            }
+            int ix, iy, iz;
+            if (!map.world_to_idx(pt, ix, iy, iz) ||
+                static_cast<int>(eff_dist[flat(ix, iy, iz)]) <= inflate_xy ||
+                (pt.z() - map.ground_z(pt.x(), pt.y())) < min_alt_agl) {
+                fast_ok = false;
+                break;
+            }
+            fast_path.push_back(pt);
+        }
+        if (fast_ok && fast_path.size() >= 2) {
+            return fast_path;
         }
     }
 
@@ -1140,12 +1298,12 @@ inline std::vector<Eigen::Vector3d> plan_3d_astar(
         }
         return {start_enu, start_enu + Eigen::Vector3d(0.0, 0.0, 6.0)};
     }
-    const auto smoothed = smooth_path_3d_safe(path, map, eff_dist, inflate_xy, min_alt_agl);
-    const auto bspline = optimize_ego_bspline_3d(smoothed, map, eff_dist, inflate_xy, min_alt_agl, 2.2, 1.0, 24, init_vel_enu);
+    const auto pulled = shortcut_path_3d_safe(path, map, eff_dist, inflate_xy, min_alt_agl, max_alt_agl, 2.2);
+    const auto bspline = optimize_ego_bspline_3d(pulled, map, eff_dist, inflate_xy, min_alt_agl, 2.8, 1.0, 24, init_vel_enu);
     if (bspline.size() >= 2) {
         return bspline;
     }
-    return resample_catmull_rom_3d_safe(smoothed, map, eff_dist, inflate_xy, min_alt_agl, 1.2);
+    return resample_catmull_rom_3d_safe(pulled, map, eff_dist, inflate_xy, min_alt_agl, 1.2);
 }
 
 }  // namespace pursuit_guidance

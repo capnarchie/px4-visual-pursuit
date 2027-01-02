@@ -100,261 +100,763 @@ def sample_dem(dem_tuple, x: float, y: float) -> float:
     return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty
 
 
-def stamp_bar(tile: np.ndarray, title: str, badge: str = "", badge_rgb=(56, 189, 248)) -> np.ndarray:
-    """Fast pure-OpenCV header bar (zero PIL round-trip, <0.2ms per tile)."""
-    roi = tile[0:30, 0:TILE_W]
-    cv2.multiply(roi, 0.14, dst=roi, dtype=cv2.CV_8U)
-    cv2.add(roi, (15.0, 11.0, 8.0, 0.0), dst=roi)
-    cv2.rectangle(tile, (0, 0), (TILE_W - 1, 29), (58, 44, 32), 1)
-    cv2.putText(tile, title, (10, 19), cv2.FONT_HERSHEY_DUPLEX, 0.42, (240, 232, 226), 1, cv2.LINE_AA)
-    if badge:
-        bgr = (int(badge_rgb[2]), int(badge_rgb[1]), int(badge_rgb[0]))
-        (tw, _), _ = cv2.getTextSize(badge, cv2.FONT_HERSHEY_DUPLEX, 0.40, 1)
-        cv2.putText(tile, badge, (TILE_W - 10 - tw, 19), cv2.FONT_HERSHEY_DUPLEX, 0.40, bgr, 1, cv2.LINE_AA)
-    return tile
+_PIL_FONTS: dict = {}
+_FONT_PATHS = {
+    "sans_bold": "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "sans": "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "mono_bold": "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+}
+
+# Anduril / Skydio obsidian-slate palette (BGR)
+_BG_CANVAS = (15, 11, 9)      # #090B0F
+_BG_CARD = (31, 22, 17)       # #11161F
+_BG_CARD_ALT = (24, 17, 13)   # #0D1118
+_BG_GLASS = (23, 15, 11)      # #0B0F17
+_BORDER = (61, 45, 36)        # #242D3D
+_BORDER_SUBTLE = (46, 35, 28)
+_C_CYAN = (248, 189, 56)      # #38BDF8
+_C_EMERALD = (94, 197, 34)    # #22C55E
+_C_AMBER = (11, 158, 245)     # #F59E0B
+_C_CRIMSON = (68, 68, 239)    # #EF4444
+_C_MUTED_BGR = (184, 163, 148)
+
+# RGB equivalents for Pillow text
+_RGB_WHITE = (241, 245, 249)
+_RGB_MUTED = (148, 163, 184)
+_RGB_CYAN = (56, 189, 248)
+_RGB_EMERALD = (34, 197, 94)
+_RGB_AMBER = (245, 158, 11)
+_RGB_CRIMSON = (239, 68, 68)
+
+_PHASE_LABELS = {
+    "INIT": "STANDBY",
+    "ARM": "ARMING",
+    "TAKEOFF": "TAKEOFF",
+    "VALLEY_3D_PLAN": "TERRAIN FLIGHT",
+    "VILLAGE_ACQUIRE": "TARGET ACQUIRE",
+    "TERMINAL_STRIKE": "TERMINAL STRIKE",
+    "IMPACT": "IMPACT",
+    "LAND": "LANDING",
+}
+
+_INTENT_STYLE = {
+    "NOE":     ((94, 197, 34),  (34, 197, 94)),
+    "CLIMB":   ((248, 189, 56), (56, 189, 248)),
+    "DESCEND": ((129, 212, 85), (85, 212, 129)),
+    "CAUTION": ((11, 158, 245), (245, 158, 11)),
+    "STRIKE":  ((68, 68, 239),  (239, 68, 68)),
+    "EVADE":   ((235, 110, 255), (255, 110, 235)),
+}
 
 
-def make_banner(dist_m: float, total_m: float, t_elapsed: float, depth_src: str, fsm: str, metrics: dict, obs_hits: int) -> np.ndarray:
-    """Fast pure-OpenCV top banner (zero PIL round-trip, pure ASCII)."""
-    bar = np.full((BANNER_H, 1920, 3), (16, 11, 7), dtype=np.uint8)
-    cv2.line(bar, (0, BANNER_H - 1), (1920, BANNER_H - 1), (180, 130, 48), 1)
-    cv2.putText(bar, "AEGIS // v10.0 | BAYLANDS 1.3 km | CLOSED-LOOP VPS + LIDAR + WIND 3.5m/s + 60 FPS", (16, 24), cv2.FONT_HERSHEY_DUPLEX, 0.46, (249, 245, 241), 1, cv2.LINE_AA)
-    ew = metrics.get("ew_state", "NOMINAL")
-    ew_bgr = (68, 68, 239) if ew == "SPOOF" else (129, 185, 16)
-    mid_txt = f"{fsm}  |  WP {metrics.get('wp_idx', 0)}/{max(1, metrics.get('wp_tot', 1)-1)}  |  EW: {ew}"
-    (mtw, _), _ = cv2.getTextSize(mid_txt, cv2.FONT_HERSHEY_DUPLEX, 0.46, 1)
-    cv2.putText(bar, mid_txt, (1110 - mtw // 2, 24), cv2.FONT_HERSHEY_DUPLEX, 0.46, ew_bgr, 1, cv2.LINE_AA)
-    hit_bgr = (129, 185, 16) if obs_hits == 0 else (68, 68, 239)
-    rt_txt = f"{dist_m:.0f}/{total_m:.0f}m  |  HITS: {obs_hits}  |  {depth_src.upper()}  |  T+{t_elapsed:05.1f}s"
-    (rtw, _), _ = cv2.getTextSize(rt_txt, cv2.FONT_HERSHEY_DUPLEX, 0.46, 1)
-    cv2.putText(bar, rt_txt, (1904 - rtw, 24), cv2.FONT_HERSHEY_DUPLEX, 0.46, hit_bgr, 1, cv2.LINE_AA)
-    return bar
+def _get_font(size: int, kind: str = "sans_bold"):
+    if kind is True:
+        kind = "sans_bold"
+    elif kind is False:
+        kind = "sans"
+    size = max(10, int(size))
+    key = (kind, size)
+    if key in _PIL_FONTS:
+        return _PIL_FONTS[key]
+    try:
+        from PIL import ImageFont
+        path = _FONT_PATHS.get(kind, _FONT_PATHS["sans_bold"])
+        font = ImageFont.truetype(path, size)
+    except Exception:
+        font = None
+    _PIL_FONTS[key] = font
+    return font
 
 
-def stabilize_chase_frame(chase_im: np.ndarray, roll_deg: float, pitch_deg: float) -> np.ndarray:
+def _glass_rect(
+    img: np.ndarray,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    bgr=_BG_GLASS,
+    alpha: float = 0.72,
+    border_bgr=None,
+    border_w: int = 1,
+) -> None:
+    h, w = img.shape[:2]
+    x1c, y1c = max(0, int(x1)), max(0, int(y1))
+    x2c, y2c = min(w, int(x2)), min(h, int(y2))
+    if x2c <= x1c or y2c <= y1c:
+        return
+    roi = img[y1c:y2c, x1c:x2c]
+    patch = np.empty_like(roi)
+    patch[:] = bgr
+    cv2.addWeighted(patch, alpha, roi, 1.0 - alpha, 0.0, roi)
+    if border_bgr is not None and border_w > 0:
+        cv2.rectangle(img, (x1c, y1c), (x2c - 1, y2c - 1), border_bgr, border_w, cv2.LINE_AA)
+
+
+def _draw_brackets(
+    img: np.ndarray,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    color_bgr,
+    thickness: int = 2,
+    frac: float = 0.22,
+    min_len: int = 10,
+    max_len: int = 28,
+) -> None:
+    bw = max(1, x2 - x1)
+    bh = max(1, y2 - y1)
+    seg = max(min_len, min(max_len, int(min(bw, bh) * frac)))
+    for px, py, sx, sy in ((x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)):
+        cv2.line(img, (px, py), (px + sx * seg, py), color_bgr, thickness, cv2.LINE_AA)
+        cv2.line(img, (px, py), (px, py + sy * seg), color_bgr, thickness, cv2.LINE_AA)
+
+
+_TEXT_CACHE: dict = {}
+
+
+def _render_text_alpha(text: str, font, max_cache: int = 512):
+    """Cache tight grayscale anti-aliased alpha mask for (text, font) — zero full-frame PIL copy."""
+    key = (text, id(font))
+    hit = _TEXT_CACHE.get(key)
+    if hit is not None:
+        return hit
+    from PIL import Image, ImageDraw
+    box = font.getbbox(text)
+    tw = max(1, box[2] - box[0] + 2)
+    th = max(1, box[3] - box[1] + 2)
+    im = Image.new("L", (tw, th), 0)
+    draw = ImageDraw.Draw(im)
+    draw.text((-box[0] + 1, -box[1] + 1), text, font=font, fill=255)
+    alpha = np.asarray(im, dtype=np.float32) * (1.0 / 255.0)
+    res = (alpha, box[0] - 1, box[1] - 1, tw, th)
+    if len(_TEXT_CACHE) > max_cache:
+        _TEXT_CACHE.clear()
+    _TEXT_CACHE[key] = res
+    return res
+
+
+def _blit_text(canvas: np.ndarray, x: int, y: int, text: str, font, rgb, anchor: str = "lm") -> None:
+    """Alpha-blend a cached tight TrueType glyph mask directly onto a BGR canvas ROI."""
+    if not text or font is None:
+        return
+    alpha, bx, by, tw, th = _render_text_alpha(text, font)
+    ch, cw = canvas.shape[:2]
+    # Compute top-left matching Pillow's common anchors (lm, rm, mm, lb, rb)
+    if anchor.startswith("r"):
+        ox = x - tw
+    elif anchor.startswith("m"):
+        ox = x - tw // 2
+    else:
+        ox = x
+    if anchor.endswith("b"):
+        oy = y - th
+    elif anchor.endswith("m"):
+        oy = y - th // 2
+    else:
+        oy = y
+
+    x1, y1 = max(0, ox), max(0, oy)
+    x2, y2 = min(cw, ox + tw), min(ch, oy + th)
+    if x2 <= x1 or y2 <= y1:
+        return
+    mx1, my1 = x1 - ox, y1 - oy
+    mx2, my2 = mx1 + (x2 - x1), my1 + (y2 - y1)
+    a = alpha[my1:my2, mx1:mx2, None]
+    roi = canvas[y1:y2, x1:x2]
+    col = np.array([rgb[2], rgb[1], rgb[0]], dtype=np.float32)
+    roi[:] = np.clip(roi.astype(np.float32) * (1.0 - a) + col * a, 0.0, 255.0).astype(np.uint8)
+
+
+def _fit_resize(src: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Fast bilinear resize for live 30-60 FPS panels."""
+    sh, sw = src.shape[:2]
+    if sw == target_w and sh == target_h:
+        return src
+    return cv2.resize(src, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+
+
+def _standby_card(w: int, h: int, title: str, subtitle: str, texts: list, s: float) -> np.ndarray:
+    img = np.full((h, w, 3), _BG_CARD_ALT, dtype=np.uint8)
+    step = max(24, int(round(42 * s)))
+    for x in range(0, w, step):
+        cv2.line(img, (x, 0), (x, h), (34, 25, 20), 1)
+    for y in range(0, h, step):
+        cv2.line(img, (0, y), (w, y), (34, 25, 20), 1)
+    cx, cy = w // 2, h // 2
+    r = max(18, int(round(36 * s)))
+    cv2.circle(img, (cx, cy - int(6 * s)), r, (58, 44, 34), 1, cv2.LINE_AA)
+    return img
+
+
+def stabilize_chase_frame(chase_im: np.ndarray, roll_deg: float, pitch_deg: float, target_size=None) -> np.ndarray:
     """Horizon-levelled 3rd-person chase camera with zero black borders (correct counter-roll sign)."""
+    tw, th = target_size if target_size is not None else (TILE_W, TILE_H)
     h, w = chase_im.shape[:2]
     angle = max(-25.0, min(25.0, -roll_deg))
     dy = max(-32.0, min(32.0, -pitch_deg * 2.0))
     M = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), angle, 1.0)
     M[1, 2] += dy
     rot = cv2.warpAffine(chase_im, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    # Crop center 84% so rotation & pitch shift never expose edge clamping
     cw, ch = int(w * 0.84), int(h * 0.84)
     x0, y0 = (w - cw) // 2, (h - ch) // 2
-    return cv2.resize(rot[y0:y0 + ch, x0:x0 + cw], (TILE_W, TILE_H), interpolation=cv2.INTER_LINEAR)
+    return _fit_resize(rot[y0:y0 + ch, x0:x0 + cw], tw, th)
 
 
-def render_bl_panel(depth_im, metrics: dict, depth_src: str) -> np.ndarray:
-    """BL (640x521): Depth perception with forward-corridor threat box & closest-obstacle reticle."""
-    if depth_im is None:
-        bl = tactical_hud.render_standby_frame(TILE_W, TILE_H, "DEPTH MAP", "Waiting...")
-        return stamp_bar(bl, f"DEPTH PERCEPTION ({depth_src.upper()})", f"MIN {metrics.get('min_depth', 38.0):.1f}m")
-    bl = cv2.resize(depth_im, (TILE_W, TILE_H))
-    # Subtle corner-bracketed forward-corridor box
-    x1, y1, x2, y2 = int(TILE_W * 0.16), int(TILE_H * 0.18), int(TILE_W * 0.84), int(TILE_H * 0.82)
-    bc = (150, 175, 200)
-    blen = 22
-    for (cx, cy, sx, sy) in [(x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)]:
-        cv2.line(bl, (cx, cy), (cx + sx * blen, cy), bc, 1, cv2.LINE_AA)
-        cv2.line(bl, (cx, cy), (cx, cy + sy * blen), bc, 1, cv2.LINE_AA)
-    cv2.putText(bl, "FWD CORRIDOR", (x1 + 8, y1 - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.36, bc, 1, cv2.LINE_AA)
-
-    min_d = float(metrics.get("min_depth", 38.0))
-    mu_mv = metrics.get("min_uv", [-1, -1])
-    if min_d < 30.0 and isinstance(mu_mv, list) and len(mu_mv) == 2 and mu_mv[0] >= 0 and mu_mv[1] >= 0:
-        rx = int(max(18, min(TILE_W - 18, mu_mv[0] * (TILE_W / 320.0))))
-        ry = int(max(44, min(TILE_H - 18, mu_mv[1] * (TILE_H / 240.0))))
-        rcol = (68, 68, 245) if min_d < 6.5 else (40, 185, 250)
-        cv2.circle(bl, (rx, ry), 13, rcol, 2, cv2.LINE_AA)
-        cv2.line(bl, (rx - 19, ry), (rx - 7, ry), rcol, 1, cv2.LINE_AA)
-        cv2.line(bl, (rx + 7, ry), (rx + 19, ry), rcol, 1, cv2.LINE_AA)
-        cv2.line(bl, (rx, ry - 19), (rx, ry - 7), rcol, 1, cv2.LINE_AA)
-        cv2.line(bl, (rx, ry + 7), (rx, ry + 19), rcol, 1, cv2.LINE_AA)
-        cv2.putText(bl, f"{min_d:.1f}m", (rx + 16, ry + 5), cv2.FONT_HERSHEY_DUPLEX, 0.44, rcol, 1, cv2.LINE_AA)
-    return stamp_bar(bl, f"DEPTH PERCEPTION ({depth_src.upper()})", f"MIN {min_d:.1f}m")
+_COMPOSITOR_CACHE: dict = {"size": None, "canvas": None, "last_bg_t": 0.0, "ortho_key": None, "ortho_bg": None}
 
 
-def render_bm_panel(vps_im, ew_hist: collections.deque, metrics: dict) -> np.ndarray:
-    """BM (640x521): Top = Nadir + SAT-NCC Heatmap; Bottom = Scrolling EW Spoof CUSUM Plot."""
-    tile = np.full((TILE_H, TILE_W, 3), (14, 18, 26), dtype=np.uint8)
-    # Top: Nadir rectified patch + SAT-NCC correlation heatmap
-    if vps_im is not None:
-        vh = 266
-        vw = TILE_W - 20
-        tile[36:36 + vh, 10:10 + vw] = cv2.resize(vps_im, (vw, vh), interpolation=cv2.INTER_LINEAR)
-        cv2.line(tile, (TILE_W // 2, 36), (TILE_W // 2, 36 + vh), (56, 72, 96), 1)
-        cv2.putText(tile, "NADIR PATCH", (20, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (226, 232, 240), 1, cv2.LINE_AA)
-        cv2.putText(tile, "SAT-NCC HEATMAP", (TILE_W // 2 + 10, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (56, 205, 248), 1, cv2.LINE_AA)
+def compose_teaser_frame(
+    out_w: int,
+    out_h: int,
+    fpv_im,
+    fpv_ar_im,
+    chase_im,
+    vmap_im,
+    depth_im,
+    vps_im,
+    ortho_raw,
+    meta: dict,
+    dem_tuple,
+    trail_3d: list,
+    spoof_trail: list,
+    ew_hist: list,
+    pos,
+    yaw_deg: float,
+    roll_filt: float,
+    pitch_filt: float,
+    fsm: str,
+    speed: float,
+    metrics: dict,
+    dist_m: float,
+    total_m: float,
+    t_disp: float,
+    depth_src: str,
+    min_true_clr: float,
+    obs_hits: int,
+    ar_smoother=None,
+    bg_refresh_s: float = 0.125,
+    live_fps: float = 0.0,
+) -> np.ndarray:
+    """Dirty-region 60 FPS Asymmetric Hero compositor: Hero FPV updates every frame, secondary panels cached at ~15 Hz."""
+    sx = out_w / 1920.0
+    sy = out_h / 1080.0
+    s = min(sx, sy)
+
+    def rx(v: float) -> int:
+        return int(round(v * sx))
+
+    def ry(v: float) -> int:
+        return int(round(v * sy))
+
+    def fsz(px: float, floor: int = 12) -> int:
+        return max(floor, int(round(px * s)))
+
+    def t_len(text: str, font) -> int:
+        if font is None:
+            return len(text) * 8
+        return int(round(font.getlength(text)))
+
+    now_m = time.monotonic()
+    size_key = (out_w, out_h)
+    need_bg = (
+        _COMPOSITOR_CACHE["size"] != size_key
+        or _COMPOSITOR_CACHE["canvas"] is None
+        or (now_m - _COMPOSITOR_CACHE["last_bg_t"]) >= bg_refresh_s
+    )
+    if need_bg:
+        canvas = np.full((out_h, out_w, 3), _BG_CANVAS, dtype=np.uint8)
+        _COMPOSITOR_CACHE["size"] = size_key
+        _COMPOSITOR_CACHE["canvas"] = canvas
+        _COMPOSITOR_CACHE["last_bg_t"] = now_m
     else:
-        stand = tactical_hud.render_standby_frame(TILE_W - 20, 266, "SAT-NCC VPS", "Waiting...")
-        tile[36:302, 10:TILE_W - 10] = stand
+        canvas = _COMPOSITOR_CACHE["canvas"]
+    texts: list = []  # (x, y, text, font, rgb, anchor)
 
-    # Bottom: Live Scrolling EW Spoof Integrity Plot (Innovation & CUSUM vs threshold)
-    px0, py0, pw, ph = 14, 314, TILE_W - 28, 194
-    cv2.rectangle(tile, (px0, py0), (px0 + pw, py0 + ph), (12, 16, 24), -1)
-    cv2.rectangle(tile, (px0, py0), (px0 + pw, py0 + ph), (50, 66, 90), 1)
-    # Grid lines
-    for frac in (0.25, 0.5, 0.75):
-        gy = int(py0 + ph - frac * (ph - 28))
-        cv2.line(tile, (px0 + 1, gy), (px0 + pw - 1, gy), (28, 36, 52), 1)
-    # CUSUM threshold line (14.0 on dynamic log10(1+y) scale so curves never clip!)
+    def queue_txt(x, y, text, kind, px, rgb, anchor="lm", floor=11):
+        font = _get_font(fsz(px, floor=floor), kind)
+        texts.append((int(x), int(y), str(text), font, rgb, anchor))
+
+    def draw_pill(x, y_mid, text, accent_bgr, text_rgb, h_px=28, font_px=13, filled=False, align="left") -> int:
+        font = _get_font(fsz(font_px, floor=11), "sans_bold")
+        tw = t_len(text, font)
+        pad_l = max(14, rx(22))
+        pad_r = max(10, rx(13))
+        pw = tw + pad_l + pad_r
+        hh = max(16, ry(h_px)) // 2
+        px1 = int(x) if align == "left" else int(x - pw)
+        px2 = px1 + pw
+        py1 = int(y_mid - hh)
+        py2 = int(y_mid + hh)
+        if filled:
+            _glass_rect(canvas, px1, py1, px2, py2, bgr=accent_bgr, alpha=0.88, border_bgr=accent_bgr, border_w=1)
+            dot_c = (255, 255, 255)
+        else:
+            _glass_rect(canvas, px1, py1, px2, py2, bgr=(28, 22, 17), alpha=0.88, border_bgr=accent_bgr, border_w=1)
+            dot_c = accent_bgr
+        cv2.circle(canvas, (px1 + max(8, rx(11)), int(y_mid)), max(3, int(round(3.5 * s))), dot_c, -1, cv2.LINE_AA)
+        texts.append((px1 + pad_l, int(y_mid), text, font, text_rgb, "lm"))
+        return pw
+
+    ew_state = str(metrics.get("ew_state", "NOMINAL")).upper()
+    is_spoof = ew_state == "SPOOF"
+    yolo_ok = bool(metrics.get("yolo_ok")) or fsm in ("TERMINAL_STRIKE", "IMPACT")
+    phase_lbl = _PHASE_LABELS.get(fsm, fsm.replace("_", " "))
+    intent = str(metrics.get("intent", "NOE")).upper()
+    intent_bgr, intent_rgb = _INTENT_STYLE.get(intent, _INTENT_STYLE["NOE"])
+
+    # ── 1) TOP COMMAND BAR (y: 0..52) — refreshed at ~15 Hz ──────────────────
+    if need_bg:
+        bar_h = ry(52)
+        cv2.rectangle(canvas, (0, 0), (out_w, bar_h), (20, 15, 11), -1)
+        cv2.rectangle(canvas, (0, 0), (max(3, rx(4)), bar_h), _C_CYAN, -1)
+        cv2.line(canvas, (0, bar_h - 1), (out_w, bar_h - 1), _BORDER, 1)
+        bar_cy = bar_h // 2
+
+        # Left: Wordmark + mission subtitle
+        queue_txt(rx(20), bar_cy, "AEGIS", "sans_bold", 24, _RGB_WHITE, "lm", floor=15)
+        f_brand = _get_font(fsz(24, floor=15), "sans_bold")
+        div_x = rx(20) + t_len("AEGIS", f_brand) + rx(16)
+        cv2.line(canvas, (div_x, ry(14)), (div_x, bar_h - ry(14)), _BORDER, 1)
+        queue_txt(div_x + rx(16), bar_cy, "BAYLANDS 1.3 km", "sans_bold", 14, _RGB_WHITE, "lm", floor=11)
+        f_sub = _get_font(fsz(14, floor=11), "sans_bold")
+        sub_x = div_x + rx(16) + t_len("BAYLANDS 1.3 km", f_sub) + rx(12)
+        queue_txt(sub_x, bar_cy, "MONO AUTONOMY", "sans", 13, _RGB_MUTED, "lm", floor=11)
+
+        # Center: 3 clean status pills
+        cx_p = rx(640)
+        phase_bgr = _C_CRIMSON if fsm in ("TERMINAL_STRIKE", "IMPACT") else _C_CYAN
+        phase_rgb = _RGB_CRIMSON if fsm in ("TERMINAL_STRIKE", "IMPACT") else _RGB_CYAN
+        cx_p += draw_pill(cx_p, bar_cy, phase_lbl, phase_bgr, _RGB_WHITE if fsm == "IMPACT" else phase_rgb, h_px=30, font_px=13, filled=(fsm == "IMPACT")) + rx(10)
+        if is_spoof:
+            cx_p += draw_pill(cx_p, bar_cy, "GPS SPOOFED  •  CAMERA NAV", _C_CRIMSON, _RGB_WHITE, h_px=30, font_px=13, filled=True) + rx(10)
+        else:
+            cx_p += draw_pill(cx_p, bar_cy, "GPS LOCK", _C_EMERALD, _RGB_EMERALD, h_px=30, font_px=13) + rx(10)
+        draw_pill(
+            cx_p, bar_cy,
+            "TARGET LOCK" if yolo_ok else "SEARCHING",
+            _C_EMERALD if yolo_ok else (84, 70, 58),
+            _RGB_EMERALD if yolo_ok else _RGB_MUTED,
+            h_px=30, font_px=13,
+        )
+
+        # Right: Progress • Timer • Live FPS • Fullscreen hint
+        mm, ss = divmod(max(0.0, t_disp), 60.0)
+        rx_cur = out_w - rx(18)
+        f_hint = _get_font(fsz(12, floor=10), "sans_bold")
+        hint_txt = "F: FULLSCREEN"
+        queue_txt(rx_cur, bar_cy, hint_txt, "sans_bold", 12, _RGB_MUTED, "rm", floor=10)
+        rx_cur -= t_len(hint_txt, f_hint) + rx(14)
+        cv2.line(canvas, (rx_cur, ry(15)), (rx_cur, bar_h - ry(15)), _BORDER, 1)
+        rx_cur -= rx(14)
+
+        fps_txt = f"{live_fps:4.1f} FPS" if live_fps > 0.0 else "--.- FPS"
+        fps_rgb = _RGB_EMERALD if live_fps >= 55.0 else (_RGB_AMBER if live_fps >= 40.0 else _RGB_CRIMSON)
+        f_fps = _get_font(fsz(14, floor=11), "mono_bold")
+        queue_txt(rx_cur, bar_cy, fps_txt, "mono_bold", 14, fps_rgb if live_fps > 0.0 else _RGB_MUTED, "rm", floor=11)
+        rx_cur -= t_len(fps_txt, f_fps) + rx(14)
+        cv2.line(canvas, (rx_cur, ry(15)), (rx_cur, bar_h - ry(15)), _BORDER, 1)
+        rx_cur -= rx(14)
+
+        tm_txt = f"{int(mm):02d}:{ss:04.1f}"
+        f_tm = _get_font(fsz(15, floor=11), "mono_bold")
+        queue_txt(rx_cur, bar_cy, tm_txt, "mono_bold", 15, _RGB_WHITE, "rm", floor=11)
+        rx_cur -= t_len(tm_txt, f_tm) + rx(14)
+        cv2.line(canvas, (rx_cur, ry(15)), (rx_cur, bar_h - ry(15)), _BORDER, 1)
+        rx_cur -= rx(14)
+
+        dist_txt = f"{dist_m:.0f} / {total_m:.0f} m"
+        queue_txt(rx_cur, bar_cy, dist_txt, "mono_bold", 15, _RGB_CYAN, "rm", floor=11)
+
+    # ── 2) HERO FPV CARD (x: 12..1268, y: 62..738) ────────────────────────────
+    hx1, hy1, hx2, hy2 = rx(12), ry(62), rx(1268), ry(738)
+    hw, hh = hx2 - hx1, hy2 - hy1
+    hero_src = fpv_ar_im if fpv_ar_im is not None else (draw_ar_path_on_fpv(fpv_im, metrics, ar_smoother) if fpv_im is not None else None)
+    if hero_src is not None:
+        canvas[hy1:hy2, hx1:hx2] = _fit_resize(hero_src, hw, hh)
+    else:
+        canvas[hy1:hy2, hx1:hx2] = _standby_card(hw, hh, "FPV FEED", "Awaiting stream", texts, s)
+        queue_txt(hx1 + hw // 2, hy1 + hh // 2 - ry(6), "FPV FEED", "sans_bold", 24, _RGB_CYAN, "mm", floor=14)
+        queue_txt(hx1 + hw // 2, hy1 + hh // 2 + ry(22), "Awaiting optical camera stream", "sans", 14, _RGB_MUTED, "mm", floor=11)
+
+    # Target lock brackets (scaled accurately from fpv_im resolution to hero card)
+    if metrics.get("yolo_ok") and fpv_im is not None:
+        box = metrics.get("yolo_box", [0, 0, 0, 0])
+        if len(box) == 4 and box[2] > box[0] and box[3] > box[1]:
+            bsx = hw / float(max(1, fpv_im.shape[1]))
+            bsy = hh / float(max(1, fpv_im.shape[0]))
+            bx1 = hx1 + int(round(box[0] * bsx))
+            by1 = hy1 + int(round(box[1] * bsy))
+            bx2 = hx1 + int(round(box[2] * bsx))
+            by2 = hy1 + int(round(box[3] * bsy))
+            _glass_rect(canvas, bx1, by1, bx2, by2, bgr=_C_CRIMSON, alpha=0.10)
+            _draw_brackets(canvas, bx1, by1, bx2, by2, _C_CRIMSON, thickness=max(2, int(round(3 * s))), frac=0.25, min_len=12, max_len=36)
+            lbl = f"TARGET  {float(metrics.get('yolo_conf', 0.0)) * 100:.0f}%"
+            f_tgt = _get_font(fsz(13, floor=11), "mono_bold")
+            lw = t_len(lbl, f_tgt) + rx(18)
+            lh = ry(24)
+            ly1 = by1 - lh - ry(6) if by1 - lh - ry(6) > hy1 + ry(52) else by2 + ry(6)
+            _glass_rect(canvas, bx1, ly1, bx1 + lw, ly1 + lh, bgr=_BG_GLASS, alpha=0.84, border_bgr=_C_CRIMSON, border_w=1)
+            queue_txt(bx1 + rx(9), ly1 + lh // 2, lbl, "mono_bold", 13, _RGB_WHITE, "lm", floor=11)
+
+    # Top-left floating glass badge (dynamic width so NOE pill never overlaps at 720p)
+    fpv_lbl = "FPV  •  OPTICAL GUIDANCE"
+    f_fpv_lbl = _get_font(fsz(13, floor=11), "sans_bold")
+    fpv_bw = t_len(fpv_lbl, f_fpv_lbl) + rx(28)
+    _glass_rect(canvas, hx1 + rx(14), hy1 + ry(14), hx1 + rx(14) + fpv_bw, hy1 + ry(48), alpha=0.74, border_bgr=_BORDER)
+    cv2.rectangle(canvas, (hx1 + rx(14), hy1 + ry(14)), (hx1 + rx(17), hy1 + ry(48)), intent_bgr, -1)
+    queue_txt(hx1 + rx(26), hy1 + ry(31), fpv_lbl, "sans_bold", 13, _RGB_WHITE, "lm", floor=11)
+    draw_pill(hx1 + rx(14) + fpv_bw + rx(10), hy1 + ry(31), intent, intent_bgr, intent_rgb, h_px=34, font_px=13)
+
+    # Top-right heading badge
+    hdg_txt = f"HEADING {int(round(yaw_deg % 360.0)) % 360:03d}°"
+    f_hdg = _get_font(fsz(14, floor=11), "mono_bold")
+    hdg_w = t_len(hdg_txt, f_hdg) + rx(26)
+    _glass_rect(canvas, hx2 - rx(14) - hdg_w, hy1 + ry(14), hx2 - rx(14), hy1 + ry(48), alpha=0.74, border_bgr=_BORDER)
+    queue_txt(hx2 - rx(14) - hdg_w // 2, hy1 + ry(31), hdg_txt, "mono_bold", 14, _RGB_WHITE, "mm", floor=11)
+
+    # GPS Spoof alert ribbon (only when SPOOF active)
+    if is_spoof:
+        al_txt = "GPS SPOOFED  —  USING CAMERA MAP NAVIGATION"
+        f_al = _get_font(fsz(14, floor=11), "sans_bold")
+        al_w = min(hw - rx(40), t_len(al_txt, f_al) + rx(40))
+        ax1 = hx1 + (hw - al_w) // 2
+        ay1 = hy1 + ry(58)
+        ay2 = ay1 + ry(34)
+        _glass_rect(canvas, ax1, ay1, ax1 + al_w, ay2, bgr=_C_CRIMSON, alpha=0.88, border_bgr=(255, 255, 255), border_w=1)
+        queue_txt(hx1 + hw // 2, (ay1 + ay2) // 2, al_txt, "sans_bold", 14, _RGB_WHITE, "mm", floor=11)
+
+    # Bottom-center floating glass telemetry dock (4 crisp KPIs — plain English, zero jargon)
+    goal = metrics.get("tgt_xy", meta.get("goal_enu_m", [-95.0, 82.0]))
+    rng_m = math.hypot(goal[0] - pos[0], goal[1] - pos[1]) if pos is not None else None
+    clr_val = min_true_clr if min_true_clr < 90.0 else 9.9
+    dock_w = min(hw - rx(48), rx(720))
+    dock_h = ry(68)
+    dx1 = hx1 + (hw - dock_w) // 2
+    dy2 = hy2 - ry(14)
+    dy1 = dy2 - dock_h
+    _glass_rect(canvas, dx1, dy1, dx1 + dock_w, dy2, bgr=_BG_GLASS, alpha=0.78, border_bgr=_BORDER, border_w=1)
+    cv2.line(canvas, (dx1 + rx(1), dy1), (dx1 + dock_w - rx(1), dy1), _C_CYAN, 2)
+    hero_kpis = [
+        ("SPEED", f"{speed:4.1f} m/s", _RGB_WHITE),
+        ("HEIGHT", f"{float(metrics.get('agl', 0.0)):4.1f} m", _RGB_WHITE),
+        ("DISTANCE", f"{rng_m:.0f} m" if rng_m is not None else "-- m", _RGB_CYAN),
+        ("CLEARANCE", f"{clr_val:.1f} m", _RGB_EMERALD if clr_val >= 2.0 else _RGB_AMBER),
+    ]
+    seg_w = dock_w / 4.0
+    for i, (klbl, kval, krgb) in enumerate(hero_kpis):
+        kcx = int(dx1 + (i + 0.5) * seg_w)
+        if i > 0:
+            vx = int(dx1 + i * seg_w)
+            cv2.line(canvas, (vx, dy1 + ry(13)), (vx, dy2 - ry(13)), _BORDER, 1)
+        queue_txt(kcx, dy1 + ry(19), klbl, "sans_bold", 11, _RGB_MUTED, "mm", floor=9)
+        queue_txt(kcx, dy1 + ry(44), kval, "mono_bold", 24, krgb, "mm", floor=14)
+
+    cv2.rectangle(canvas, (hx1, hy1), (hx2 - 1, hy2 - 1), _BORDER, 1, cv2.LINE_AA)
+
+    if not need_bg:
+        # Fast 60 FPS path: only blit the Hero FPV text and return cached secondary panels!
+        for (tx, ty, txt, font, col, anchor) in texts:
+            _blit_text(canvas, tx, ty, txt, font, col, anchor)
+        return canvas
+
+    # ── 3) RIGHT SIDEBAR: CHASE CAM + 3D PLANNER ──────────────────────────────
+    rx1, rx2 = rx(1278), rx(1908)
+    rw = rx2 - rx1
+
+    # 3A) Top-Right: CHASE CAM (y: 62..395)
+    cy1, cy2 = ry(62), ry(395)
+    ch_h = cy2 - cy1
+    if chase_im is not None:
+        canvas[cy1:cy2, rx1:rx2] = stabilize_chase_frame(chase_im, roll_filt, pitch_filt, (rw, ch_h))
+    else:
+        canvas[cy1:cy2, rx1:rx2] = _standby_card(rw, ch_h, "CHASE CAM", "Waiting", texts, s)
+        queue_txt(rx1 + rw // 2, cy1 + ch_h // 2, "CHASE CAM  •  WAITING", "sans_bold", 15, _RGB_MUTED, "mm", floor=11)
+    _glass_rect(canvas, rx1, cy1, rx2, cy1 + ry(36), bgr=_BG_GLASS, alpha=0.72)
+    cv2.rectangle(canvas, (rx1, cy1), (rx1 + max(3, rx(3)), cy1 + ry(36)), _C_CYAN, -1)
+    queue_txt(rx1 + rx(14), cy1 + ry(18), "CHASE CAM  •  STABILIZED", "sans_bold", 13, _RGB_WHITE, "lm", floor=11)
+    wp_lbl = f"POINT {metrics.get('wp_idx', 0)}/{max(1, metrics.get('wp_tot', 1) - 1)}"
+    draw_pill(rx2 - rx(8), cy1 + ry(18), wp_lbl, _C_CYAN, _RGB_CYAN, h_px=24, font_px=12, align="right")
+    cv2.rectangle(canvas, (rx1, cy1), (rx2 - 1, cy2 - 1), _BORDER, 1, cv2.LINE_AA)
+
+    # 3B) Mid-Right: 3D OCCUPANCY & PATH (y: 405..738)
+    my1, my2 = ry(405), ry(738)
+    mh = my2 - my1
+    if vmap_im is not None:
+        canvas[my1:my2, rx1:rx2] = _fit_resize(vmap_im, rw, mh)
+    else:
+        canvas[my1:my2, rx1:rx2] = _standby_card(rw, mh, "3D PLANNER", "Waiting", texts, s)
+        queue_txt(rx1 + rw // 2, my1 + mh // 2, "3D PLANNER  •  WAITING", "sans_bold", 15, _RGB_MUTED, "mm", floor=11)
+    _glass_rect(canvas, rx1, my1, rx2, my1 + ry(36), bgr=_BG_GLASS, alpha=0.72)
+    cv2.rectangle(canvas, (rx1, my1), (rx1 + max(3, rx(3)), my1 + ry(36)), _C_EMERALD, -1)
+    queue_txt(rx1 + rx(14), my1 + ry(18), "3D PLANNER  •  VOXEL + SPLINE", "sans_bold", 13, _RGB_WHITE, "lm", floor=11)
+    draw_pill(rx2 - rx(8), my1 + ry(18), f"{float(metrics.get('plan_ms', 0.0)):.0f} ms", _C_EMERALD, _RGB_EMERALD, h_px=24, font_px=12, align="right")
+
+    # Crisp TrueType legend pill inside 3D Planner card (dynamic item widths so zero overlap at 720p)
+    leg_items = [
+        ((210, 145, 45), "BELOW"),
+        ((68, 118, 250), "BAND"),
+        ((48, 200, 252), "ABOVE"),
+        (intent_bgr, intent),
+    ]
+    f_leg = _get_font(fsz(11, floor=9), "sans_bold")
+    leg_h = ry(26)
+    leg_pad = max(8, rx(12))
+    leg_gap = max(10, rx(14))
+    dot_gap = max(9, rx(11))
+    leg_widths = [dot_gap + t_len(lt, f_leg) for _, lt in leg_items]
+    leg_w = leg_pad * 2 + sum(leg_widths) + leg_gap * (len(leg_items) - 1)
+    lx1, ly1 = rx2 - leg_w - rx(10), my2 - leg_h - ry(10)
+    _glass_rect(canvas, lx1, ly1, lx1 + leg_w, ly1 + leg_h, bgr=_BG_GLASS, alpha=0.82, border_bgr=_BORDER)
+    cur_lx = lx1 + leg_pad
+    for (lcol, ltxt), lw_i in zip(leg_items, leg_widths):
+        cv2.circle(canvas, (cur_lx + max(3, rx(3)), ly1 + leg_h // 2), max(3, int(round(3.5 * s))), lcol, -1, cv2.LINE_AA)
+        queue_txt(cur_lx + dot_gap, ly1 + leg_h // 2, ltxt, "sans_bold", 11, _RGB_WHITE, "lm", floor=9)
+        cur_lx += lw_i + leg_gap
+    cv2.rectangle(canvas, (rx1, my1), (rx2 - 1, my2 - 1), _BORDER, 1, cv2.LINE_AA)
+
+    # ── 4) BOTTOM SENSOR DOCK (y: 748..1068, 3 cards) ─────────────────────────
+    by1, by2 = ry(748), ry(1068)
+    bh = by2 - by1
+    hdr_h = ry(34)
+
+    def card_header(x1, x2, title, accent_bgr, badge_txt="", badge_bgr=None, badge_rgb=None):
+        cv2.rectangle(canvas, (x1, by1), (x2, by2), _BG_CARD, -1)
+        cv2.rectangle(canvas, (x1, by1), (x2, by1 + hdr_h), (24, 17, 13), -1)
+        cv2.rectangle(canvas, (x1, by1), (x1 + max(3, rx(3)), by1 + hdr_h), accent_bgr, -1)
+        cv2.line(canvas, (x1, by1 + hdr_h - 1), (x2, by1 + hdr_h - 1), _BORDER_SUBTLE, 1)
+        queue_txt(x1 + rx(12), by1 + hdr_h // 2, title, "sans_bold", 13, _RGB_WHITE, "lm", floor=11)
+        if badge_txt:
+            b_bgr = badge_bgr or accent_bgr
+            b_rgb = badge_rgb or _RGB_WHITE
+            draw_pill(x2 - rx(8), by1 + hdr_h // 2, badge_txt, b_bgr, b_rgb, h_px=22, font_px=11, align="right")
+        cv2.rectangle(canvas, (x1, by1), (x2 - 1, by2 - 1), _BORDER, 1, cv2.LINE_AA)
+
+    # 4A) Bottom-Left: MONO DEPTH (x: 12..637)
+    blx1, blx2 = rx(12), rx(637)
+    blw = blx2 - blx1
+    min_d = float(metrics.get("min_depth", 38.0))
+    d_title = f"MONO DEPTH  •  {'FASTDEPTH' if 'mono' in depth_src else depth_src.upper()}"
+    card_header(blx1, blx2, d_title, _C_AMBER if min_d < 6.5 else _C_CYAN, f"MIN {min_d:.1f} m", _C_CRIMSON if min_d < 6.5 else _C_CYAN, _RGB_WHITE)
+    d_y1, d_y2 = by1 + hdr_h + ry(2), by2 - ry(2)
+    d_x1, d_x2 = blx1 + rx(2), blx2 - rx(2)
+    dw, dh = d_x2 - d_x1, d_y2 - d_y1
+    if depth_im is not None:
+        d_res = _fit_resize(depth_im, dw, dh)
+        canvas[d_y1:d_y2, d_x1:d_x2] = d_res
+        # Forward corridor brackets
+        fx1, fy1, fx2, fy2 = d_x1 + int(dw * 0.16), d_y1 + int(dh * 0.16), d_x1 + int(dw * 0.84), d_y1 + int(dh * 0.84)
+        _draw_brackets(canvas, fx1, fy1, fx2, fy2, (200, 210, 224), thickness=1, frac=0.14, min_len=10, max_len=20)
+        queue_txt(fx1 + rx(8), fy1 - ry(10), "CLEAR PATH", "sans_bold", 11, _RGB_WHITE, "lb", floor=9)
+        mu_mv = metrics.get("min_uv", [-1, -1])
+        if min_d < 30.0 and isinstance(mu_mv, list) and len(mu_mv) == 2 and mu_mv[0] >= 0 and mu_mv[1] >= 0:
+            ox = int(max(d_x1 + rx(18), min(d_x2 - rx(18), d_x1 + mu_mv[0] * (dw / 320.0))))
+            oy = int(max(d_y1 + ry(18), min(d_y2 - ry(18), d_y1 + mu_mv[1] * (dh / 240.0))))
+            rcol = _C_CRIMSON if min_d < 6.5 else _C_AMBER
+            rr = max(9, int(round(12 * s)))
+            cv2.circle(canvas, (ox, oy), rr, rcol, 2, cv2.LINE_AA)
+            cv2.circle(canvas, (ox, oy), max(2, int(round(2.5 * s))), rcol, -1, cv2.LINE_AA)
+            _glass_rect(canvas, ox + rr + rx(5), oy - ry(11), ox + rr + rx(64), oy + ry(11), alpha=0.82, border_bgr=rcol)
+            queue_txt(ox + rr + rx(34), oy, f"{min_d:.1f} m", "mono_bold", 12, _RGB_WHITE, "mm", floor=10)
+    else:
+        canvas[d_y1:d_y2, d_x1:d_x2] = _standby_card(dw, dh, "DEPTH", "Waiting", texts, s)
+        queue_txt(d_x1 + dw // 2, d_y1 + dh // 2, "MONO DEPTH  •  WAITING", "sans_bold", 14, _RGB_MUTED, "mm", floor=11)
+
+    # 4B) Bottom-Middle: VISUAL MAP & EW GUARD (x: 647..1272)
+    bmx1, bmx2 = rx(647), rx(1272)
+    bmw = bmx2 - bmx1
+    card_header(
+        bmx1, bmx2,
+        "CAMERA MAP  •  ANTI-SPOOF",
+        _C_CRIMSON if is_spoof else _C_EMERALD,
+        "SPOOF REJECTED" if is_spoof else "GPS HEALTHY",
+        _C_CRIMSON if is_spoof else _C_EMERALD,
+        _RGB_WHITE if is_spoof else _RGB_EMERALD,
+    )
+    vy1, vy2 = by1 + hdr_h + ry(6), by1 + hdr_h + ry(156)
+    vx1, vx2 = bmx1 + rx(8), bmx2 - rx(8)
+    vw, vh = vx2 - vx1, vy2 - vy1
+    if vps_im is not None:
+        canvas[vy1:vy2, vx1:vx2] = _fit_resize(vps_im, vw, vh)
+        mid_x = (vx1 + vx2) // 2
+        cv2.line(canvas, (mid_x, vy1), (mid_x, vy2), _BORDER, 1)
+        _glass_rect(canvas, vx1 + rx(6), vy1 + ry(6), vx1 + rx(96), vy1 + ry(26), alpha=0.78)
+        queue_txt(vx1 + rx(51), vy1 + ry(16), "DOWN CAM", "sans_bold", 11, _RGB_WHITE, "mm", floor=9)
+        _glass_rect(canvas, mid_x + rx(6), vy1 + ry(6), mid_x + rx(104), vy1 + ry(26), alpha=0.78)
+        queue_txt(mid_x + rx(55), vy1 + ry(16), "MAP MATCH", "sans_bold", 11, _RGB_CYAN, "mm", floor=9)
+    else:
+        canvas[vy1:vy2, vx1:vx2] = _standby_card(vw, vh, "SAT-NCC", "Waiting", texts, s)
+        queue_txt(vx1 + vw // 2, vy1 + vh // 2, "SAT-NCC  •  WAITING", "sans_bold", 13, _RGB_MUTED, "mm", floor=10)
+
+    # Anti-spoof chart (innovation & CUSUM vs alarm threshold)
+    px1, py1, px2, py2 = bmx1 + rx(8), vy2 + ry(8), bmx2 - rx(8), by2 - ry(8)
+    pw, ph = px2 - px1, py2 - py1
+    cv2.rectangle(canvas, (px1, py1), (px2, py2), _BG_CARD_ALT, -1)
+    cv2.rectangle(canvas, (px1, py1), (px2, py2), _BORDER_SUBTLE, 1)
+    for frac in (0.33, 0.66):
+        gy = int(py2 - frac * (ph - ry(26)))
+        cv2.line(canvas, (px1 + 1, gy), (px2 - 1, gy), (38, 29, 22), 1)
+
     ew_snap = list(ew_hist)
-    max_raw = max([45.0] + [max(a, b) for a, b in ew_snap])
+    max_raw = max([45.0] + [max(a, b) for a, b in ew_snap]) if ew_snap else 45.0
     max_log = math.log10(1.0 + max_raw * 1.15)
-    def y_to_px(v: float) -> int:
-        frac = math.log10(1.0 + max(0.0, v)) / max(1e-5, max_log)
-        return int(py0 + ph - 8 - max(0.0, min(1.0, frac)) * (ph - 36))
 
-    th_y = y_to_px(14.0)
-    for gx in range(px0 + 4, px0 + pw - 4, 12):
-        cv2.line(tile, (gx, th_y), (min(px0 + pw - 4, gx + 6), th_y), (80, 90, 240), 1)
-    cv2.putText(tile, "SPOOF ALARM LIMIT (14)", (px0 + pw - 160, max(py0 + 30, th_y - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (110, 120, 245), 1, cv2.LINE_AA)
+    def y_ew(v: float) -> int:
+        frac = math.log10(1.0 + max(0.0, v)) / max(1e-5, max_log)
+        return int(py2 - ry(8) - max(0.0, min(1.0, frac)) * (ph - ry(34)))
+
+    th_y = y_ew(14.0)
+    dash = max(6, rx(10))
+    for gx in range(px1 + rx(4), px2 - rx(4), dash * 2):
+        cv2.line(canvas, (gx, th_y), (min(px2 - rx(4), gx + dash), th_y), _C_CRIMSON, 1)
+    f_lim = _get_font(fsz(11, floor=9), "mono_bold")
+    lim_txt = "LIMIT 14"
+    lim_w = t_len(lim_txt, f_lim) + rx(10)
+    lim_h = ry(18)
+    lim_y2 = max(py1 + ry(34), th_y - ry(3))
+    _glass_rect(canvas, px2 - rx(8) - lim_w, lim_y2 - lim_h, px2 - rx(8), lim_y2, bgr=_BG_CARD_ALT, alpha=0.90, border_bgr=_C_CRIMSON)
+    queue_txt(px2 - rx(8) - lim_w // 2, lim_y2 - lim_h // 2, lim_txt, "mono_bold", 11, _RGB_CRIMSON, "mm", floor=9)
 
     if len(ew_snap) >= 2:
-        pts_in = []
-        pts_cu = []
         n = len(ew_snap)
-        for i, (innov, cusum) in enumerate(ew_snap):
-            x = int(px0 + 6 + (i / max(1, n - 1)) * (pw - 12))
-            pts_in.append((x, y_to_px(innov)))
-            pts_cu.append((x, y_to_px(cusum)))
-        cv2.polylines(tile, [np.array(pts_in, dtype=np.int32)], False, (248, 189, 56), 2, cv2.LINE_AA)
-        cv2.polylines(tile, [np.array(pts_cu, dtype=np.int32)], False, (80, 110, 250), 2, cv2.LINE_AA)
+        pts_in = [(int(px1 + rx(6) + (i / max(1, n - 1)) * (pw - rx(12))), y_ew(a)) for i, (a, _) in enumerate(ew_snap)]
+        pts_cu = [(int(px1 + rx(6) + (i / max(1, n - 1)) * (pw - rx(12))), y_ew(b)) for i, (_, b) in enumerate(ew_snap)]
+        cv2.polylines(canvas, [np.array(pts_in, dtype=np.int32)], False, _C_CYAN, 2, cv2.LINE_AA)
+        cv2.polylines(canvas, [np.array(pts_cu, dtype=np.int32)], False, _C_CRIMSON, 2, cv2.LINE_AA)
 
-    ew_state = metrics.get("ew_state", "NOMINAL")
-    nav_src = metrics.get("nav_source", "GNSS")
-    badge_c = (239, 68, 68) if ew_state == "SPOOF" else (16, 185, 129)
-    hdr_txt = "GPS SPOOFED! -> CAMERA MAP NAV" if ew_state == "SPOOF" else "GPS HEALTHY (CHECKING vs CAMERA)"
-    cv2.putText(tile, hdr_txt, (px0 + 10, py0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.40,
-                (70, 75, 245) if ew_state == "SPOOF" else (90, 220, 130), 1, cv2.LINE_AA)
-    cv2.putText(tile, f"GPS vs CAM GAP {metrics.get('gnss_innov_m', 0.0):.1f}m | SPOOF METER {metrics.get('cusum', 0.0):.0f}",
-                (px0 + pw - 295, py0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (210, 220, 232), 1, cv2.LINE_AA)
+    queue_txt(
+        px1 + rx(10), py1 + ry(13),
+        "SPOOF ACTIVE  •  CAMERA NAV" if is_spoof else "GPS HEALTHY  •  ANTI-SPOOF",
+        "sans_bold", 11, _RGB_CRIMSON if is_spoof else _RGB_EMERALD, "lm", floor=9,
+    )
+    queue_txt(
+        px2 - rx(10), py1 + ry(13),
+        f"GPS ERROR {float(metrics.get('gnss_innov_m', 0.0)):.1f} m  •  SCORE {float(metrics.get('cusum', 0.0)):.0f}",
+        "mono_bold", 11, _RGB_MUTED, "rm", floor=9,
+    )
 
-    return stamp_bar(tile, "CAMERA MAP MATCHER  +  ANTI-SPOOF GUARD", "CAM NAV" if ew_state == "SPOOF" else "GPS OK", badge_c)
+    # 4C) Bottom-Right: MISSION TRACK & TELEMETRY (x: 1282..1907)
+    brx1, brx2 = rx(1282), rx(1907)
+    card_header(brx1, brx2, "MISSION TRACK  •  TELEMETRY", _C_CYAN, f"{dist_m:.0f}/{total_m:.0f} m", _C_CYAN, _RGB_CYAN)
 
+    # Left: Overhead Baylands Ortho map
+    ox1, oy1, ox2, oy2 = brx1 + rx(8), by1 + hdr_h + ry(8), brx1 + rx(362), by2 - ry(8)
+    ow, oh = ox2 - ox1, oy2 - oy1
+    if ortho_raw is not None:
+        if _COMPOSITOR_CACHE["ortho_key"] != (ow, oh) or _COMPOSITOR_CACHE["ortho_bg"] is None:
+            _COMPOSITOR_CACHE["ortho_key"] = (ow, oh)
+            _COMPOSITOR_CACHE["ortho_bg"] = np.clip(_fit_resize(ortho_raw, ow, oh).astype(np.float32) * 0.86, 0, 255).astype(np.uint8)
+        bg = _COMPOSITOR_CACHE["ortho_bg"].copy()
+    else:
+        bg = np.full((oh, ow, 3), _BG_CARD_ALT, dtype=np.uint8)
+    canvas[oy1:oy2, ox1:ox2] = bg
+    cv2.rectangle(canvas, (ox1, oy1), (ox2 - 1, oy2 - 1), _BORDER_SUBTLE, 1)
 
-def render_br_panel(ortho_bg, meta: dict, dem_tuple, trail_3d: list, spoof_trail: list, pos, yaw_deg: float, fsm: str, speed: float, metrics: dict, dist_m: float, total_m: float, min_true_clr: float, obs_hits: int) -> np.ndarray:
-    """BR (640x521): Baylands Overhead Map + Elevation Profile + 6-KPI Telemetry Deck."""
-    tile = np.full((TILE_H, TILE_W, 3), (18, 13, 9), dtype=np.uint8)
-    mx0, my0, mx1, my1 = 12, 36, TILE_W - 12, 286  # 250 px map
-    mw, mh = mx1 - mx0, my1 - my0
-    tile[my0:my1, mx0:mx1] = ortho_bg
-    cv2.rectangle(tile, (mx0, my0), (mx1, my1), (78, 60, 44), 1)
     xmin, xmax = float(meta["x_min"]), float(meta["x_max"])
     ymin, ymax = float(meta["y_min"]), float(meta["y_max"])
 
     def to_px(x: float, y: float):
-        sx = int(mx0 + max(0.0, min(1.0, (x - xmin) / (xmax - xmin))) * (mw - 1))
-        sy = int(my0 + max(0.0, min(1.0, (ymax - y) / (ymax - ymin))) * (mh - 1))
-        return (sx, sy)
+        px = int(ox1 + max(0.0, min(1.0, (x - xmin) / (xmax - xmin))) * (ow - 1))
+        py = int(oy1 + max(0.0, min(1.0, (ymax - y) / (ymax - ymin))) * (oh - 1))
+        return (px, py)
 
-    # Planned 1.2 km circuit (subtle yellow)
     wps = meta.get("waypoints_xy", [])
     if len(wps) >= 2:
         pts = np.array([to_px(w[0], w[1]) for w in wps], dtype=np.int32)
-        cv2.polylines(tile, [pts], False, (40, 195, 220), 1, cv2.LINE_AA)
+        cv2.polylines(canvas, [pts], False, (48, 195, 220), 1, cv2.LINE_AA)
         for w in wps[1:-1]:
-            cv2.circle(tile, to_px(w[0], w[1]), 3, (40, 195, 220), -1)
+            cv2.circle(canvas, to_px(w[0], w[1]), max(2, int(round(3 * s))), (48, 195, 220), -1, cv2.LINE_AA)
 
-    # Spoofed GNSS drift ghost track (dashed red)
-    if len(spoof_trail) >= 2 and metrics.get("ew_state") == "SPOOF":
+    if len(spoof_trail) >= 2 and is_spoof:
         for i in range(0, len(spoof_trail) - 1, 2):
-            p1 = to_px(spoof_trail[i][0], spoof_trail[i][1])
-            p2 = to_px(spoof_trail[i + 1][0], spoof_trail[i + 1][1])
-            cv2.line(tile, p1, p2, (70, 70, 245), 2, cv2.LINE_AA)
+            cv2.line(canvas, to_px(spoof_trail[i][0], spoof_trail[i][1]), to_px(spoof_trail[i + 1][0], spoof_trail[i + 1][1]), _C_CRIMSON, 2, cv2.LINE_AA)
 
-    # Altitude-colored true drone track (emerald <=9m, cyan 9-16m, amber >16m AGL)
     if len(trail_3d) >= 2:
         for i in range(len(trail_3d) - 1):
             p0, p1 = trail_3d[i], trail_3d[i + 1]
             agl_s = 0.5 * ((p0[2] - sample_dem(dem_tuple, p0[0], p0[1])) + (p1[2] - sample_dem(dem_tuple, p1[0], p1[1])))
-            col = (120, 225, 85) if agl_s <= 9.0 else ((248, 195, 56) if agl_s <= 16.0 else (40, 175, 250))
-            cv2.line(tile, to_px(p0[0], p0[1]), to_px(p1[0], p1[1]), col, 2, cv2.LINE_AA)
+            col = _C_EMERALD if agl_s <= 9.0 else (_C_CYAN if agl_s <= 16.0 else _C_AMBER)
+            cv2.line(canvas, to_px(p0[0], p0[1]), to_px(p1[0], p1[1]), col, 2, cv2.LINE_AA)
 
-    goal = metrics.get("tgt_xy", meta.get("goal_enu_m", [-95.0, 82.0]))
     gx, gy = to_px(goal[0], goal[1])
-    cv2.circle(tile, (gx, gy), 7, (68, 68, 239), -1, cv2.LINE_AA)
-    cv2.circle(tile, (gx, gy), 10, (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.circle(canvas, (gx, gy), max(5, int(round(6 * s))), _C_CRIMSON, -1, cv2.LINE_AA)
+    cv2.circle(canvas, (gx, gy), max(7, int(round(9 * s))), (255, 255, 255), 1, cv2.LINE_AA)
 
     if pos is not None:
-        dx, dy = to_px(pos[0], pos[1])
-        # Translucent live +-45 deg FOV heading cone
-        fov_ov = tile.copy()
+        dpx, dpy = to_px(pos[0], pos[1])
+        fov_ov = canvas[oy1:oy2, ox1:ox2].copy()
         y_rad = math.radians(yaw_deg)
-        a_l = y_rad - math.radians(45.0)
-        a_r = y_rad + math.radians(45.0)
-        cone_r = 30.0
+        a_l, a_r = y_rad - math.radians(40.0), y_rad + math.radians(40.0)
+        cr = 26.0 * s
         cone = np.array([
-            [dx, dy],
-            [int(dx + cone_r * math.sin(a_l)), int(dy - cone_r * math.cos(a_l))],
-            [int(dx + cone_r * math.sin(y_rad)), int(dy - cone_r * math.cos(y_rad))],
-            [int(dx + cone_r * math.sin(a_r)), int(dy - cone_r * math.cos(a_r))],
+            [dpx - ox1, dpy - oy1],
+            [int(dpx - ox1 + cr * math.sin(a_l)), int(dpy - oy1 - cr * math.cos(a_l))],
+            [int(dpx - ox1 + cr * math.sin(y_rad)), int(dpy - oy1 - cr * math.cos(y_rad))],
+            [int(dpx - ox1 + cr * math.sin(a_r)), int(dpy - oy1 - cr * math.cos(a_r))],
         ], dtype=np.int32)
-        cv2.fillConvexPoly(fov_ov, cone, (248, 189, 56), cv2.LINE_AA)
-        cv2.addWeighted(fov_ov, 0.24, tile, 0.76, 0.0, tile)
-        cv2.circle(tile, (dx, dy), 5, (129, 185, 16), -1, cv2.LINE_AA)
-        cv2.circle(tile, (dx, dy), 7, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.fillConvexPoly(fov_ov, cone, _C_CYAN, cv2.LINE_AA)
+        cv2.addWeighted(fov_ov, 0.28, canvas[oy1:oy2, ox1:ox2], 0.72, 0.0, canvas[oy1:oy2, ox1:ox2])
+        cv2.circle(canvas, (dpx, dpy), max(4, int(round(5 * s))), _C_EMERALD, -1, cv2.LINE_AA)
+        cv2.circle(canvas, (dpx, dpy), max(6, int(round(7 * s))), (255, 255, 255), 1, cv2.LINE_AA)
 
-    # Middle (74 px): Live Altitude vs Ground Elevation Profile Strip (dynamic scale + 6.2m NOE ref)
-    ex0, ey0, ew, eh = 12, 294, TILE_W - 24, 74
-    cv2.rectangle(tile, (ex0, ey0), (ex0 + ew, ey0 + eh), (15, 22, 34), -1)
-    cv2.rectangle(tile, (ex0, ey0), (ex0 + ew, ey0 + eh), (52, 68, 92), 1)
+    # Right column: ALT / DEM sparkline + 2x2 KPI cards
+    kx1, kx2 = ox2 + rx(10), brx2 - rx(8)
+    kw = kx2 - kx1
+    ey1, ey2 = oy1, oy1 + ry(106)
+    eh = ey2 - ey1
+    cv2.rectangle(canvas, (kx1, ey1), (kx2, ey2), _BG_CARD_ALT, -1)
+    cv2.rectangle(canvas, (kx1, ey1), (kx2, ey2), _BORDER_SUBTLE, 1)
     max_d = max(total_m, 100.0)
     z_lo = -3.0
-    max_tz = max([p[2] for p in trail_3d], default=12.0)
-    z_hi = max(20.0, max_tz + 2.5)
-    # Dashed 6.2m NOE reference line (around z=4.7m ENU)
-    noe_y = int(ey0 + eh - 4 - max(0.0, min(1.0, (4.7 - z_lo) / (z_hi - z_lo))) * (eh - 18))
-    for rx in range(ex0 + 4, ex0 + ew - 4, 10):
-        cv2.line(tile, (rx, noe_y), (min(ex0 + ew - 4, rx + 5), noe_y), (70, 125, 85), 1)
-    cv2.putText(tile, "NOE", (ex0 + ew - 28, max(ey0 + 13, noe_y - 3)), cv2.FONT_HERSHEY_SIMPLEX, 0.28, (95, 165, 110), 1, cv2.LINE_AA)
+    z_hi = max(20.0, max([p[2] for p in trail_3d], default=12.0) + 2.5)
+    noe_y = int(ey2 - ry(6) - max(0.0, min(1.0, (4.7 - z_lo) / (z_hi - z_lo))) * (eh - ry(28)))
+    for gx_l in range(kx1 + rx(4), kx2 - rx(4), max(8, rx(10))):
+        cv2.line(canvas, (gx_l, noe_y), (min(kx2 - rx(4), gx_l + rx(5)), noe_y), (74, 130, 88), 1)
     if len(trail_3d) >= 2:
         ds = [0.0]
         for i in range(1, len(trail_3d)):
             ds.append(ds[-1] + math.hypot(trail_3d[i][0] - trail_3d[i - 1][0], trail_3d[i][1] - trail_3d[i - 1][1]))
-        g_pts = []
-        a_pts = []
-        for i in range(len(trail_3d)):
-            px = int(ex0 + max(0.0, min(1.0, ds[i] / max_d)) * (ew - 1))
-            gz = sample_dem(dem_tuple, trail_3d[i][0], trail_3d[i][1])
-            py_g = int(ey0 + eh - 4 - max(0.0, min(1.0, (gz - z_lo) / (z_hi - z_lo))) * (eh - 18))
-            py_a = int(ey0 + eh - 4 - max(0.0, min(1.0, (trail_3d[i][2] - z_lo) / (z_hi - z_lo))) * (eh - 18))
-            g_pts.append((px, py_g))
-            a_pts.append((px, py_a))
-        poly = [(g_pts[0][0], ey0 + eh - 2)] + g_pts + [(g_pts[-1][0], ey0 + eh - 2)]
-        cv2.fillPoly(tile, [np.array(poly, dtype=np.int32)], (48, 66, 52))
-        cv2.polylines(tile, [np.array(g_pts, dtype=np.int32)], False, (108, 168, 118), 1, cv2.LINE_AA)
-        cv2.polylines(tile, [np.array(a_pts, dtype=np.int32)], False, (248, 189, 56), 2, cv2.LINE_AA)
-    cv2.putText(tile, f"ALT / DEM PROFILE (0-{max_d/1000:.2f} km, max {z_hi:.0f}m)", (ex0 + 8, ey0 + 13), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (175, 194, 218), 1, cv2.LINE_AA)
+        g_pts, a_pts = [], []
+        for i, pt in enumerate(trail_3d):
+            px_i = int(kx1 + max(0.0, min(1.0, ds[i] / max_d)) * (kw - 1))
+            gz = sample_dem(dem_tuple, pt[0], pt[1])
+            py_g = int(ey2 - ry(6) - max(0.0, min(1.0, (gz - z_lo) / (z_hi - z_lo))) * (eh - ry(28)))
+            py_a = int(ey2 - ry(6) - max(0.0, min(1.0, (pt[2] - z_lo) / (z_hi - z_lo))) * (eh - ry(28)))
+            g_pts.append((px_i, py_g))
+            a_pts.append((px_i, py_a))
+        poly = [(g_pts[0][0], ey2 - 2)] + g_pts + [(g_pts[-1][0], ey2 - 2)]
+        cv2.fillPoly(canvas, [np.array(poly, dtype=np.int32)], (48, 66, 52))
+        cv2.polylines(canvas, [np.array(g_pts, dtype=np.int32)], False, (108, 168, 118), 1, cv2.LINE_AA)
+        cv2.polylines(canvas, [np.array(a_pts, dtype=np.int32)], False, _C_CYAN, 2, cv2.LINE_AA)
+    queue_txt(kx1 + rx(8), ey1 + ry(13), "HEIGHT PROFILE", "sans_bold", 11, _RGB_MUTED, "lm", floor=9)
+    queue_txt(kx2 - rx(8), ey1 + ry(13), f"{z_hi:.0f}m", "mono_bold", 11, _RGB_EMERALD, "rm", floor=9)
 
-    # Bottom: 6-card KPI Deck
+    # 2x2 crisp KPI deck
     nav_err = float(metrics.get("nav_err_m", 0.0))
-    vps_str = f"{nav_err:.1f}m | c={metrics.get('vps_corr', 0.0):.2f}"
-    yolo_ok = metrics.get("yolo_ok", False)
-    cards = [
-        ("FSM / WP", f"{fsm[:9]} W{metrics.get('wp_idx', 0)}", (56, 189, 248)),
-        ("NAV / WIND", f"{'CAM-VPS' if metrics.get('ew_state') == 'SPOOF' else 'GPS'} | 3.5m/s",
-         (239, 68, 68) if metrics.get("ew_state") == "SPOOF" else (16, 185, 129)),
-        ("CLOSED-LOOP VPS", vps_str, (16, 185, 129)),
-        ("DIST / SPD", f"{dist_m:.0f}m | {speed:.1f}m/s", (245, 158, 11)),
-        ("A* / YOLO", f"{metrics.get('plan_ms', 0.0):.0f}ms | {'LOCK' if yolo_ok else 'IDLE'}",
-         (16, 185, 129) if yolo_ok else (148, 163, 184)),
-        ("3D CLR / HITS", f"{min_true_clr:.1f}m | H:{obs_hits}",
-         (16, 185, 129) if obs_hits == 0 else (239, 68, 68)),
+    vps_corr = float(metrics.get("vps_corr", 0.0))
+    k_gap = rx(8)
+    k_top = ey2 + ry(8)
+    kcw = (kw - k_gap) // 2
+    kch = (oy2 - k_top - k_gap) // 2
+    k_cards = [
+        ("POS ERROR", f"{nav_err:.1f} m", _RGB_EMERALD if nav_err < 6.0 else _RGB_AMBER),
+        ("MAP MATCH", f"{vps_corr:.2f}", _RGB_CYAN),
+        ("SPEED", f"{speed:.1f} m/s", _RGB_WHITE),
+        ("COLLISIONS", f"{obs_hits}", _RGB_EMERALD if obs_hits == 0 else _RGB_CRIMSON),
     ]
-    cw = (TILE_W - 24 - 12) // 3
-    ch = 64
-    for idx, (lbl, val, col) in enumerate(cards):
-        row, ci = divmod(idx, 3)
-        x0 = 12 + ci * (cw + 6)
-        y0 = 376 + row * (ch + 6)
-        cv2.rectangle(tile, (x0, y0), (x0 + cw, y0 + ch), (34, 22, 15), -1)
-        cv2.rectangle(tile, (x0, y0), (x0 + cw, y0 + ch), (74, 52, 36), 1)
-        cv2.putText(tile, lbl, (x0 + 8, y0 + 21), cv2.FONT_HERSHEY_DUPLEX, 0.36, (173, 148, 130), 1, cv2.LINE_AA)
-        bgr = (int(col[2]), int(col[1]), int(col[0]))
-        cv2.putText(tile, val, (x0 + 8, y0 + 49), cv2.FONT_HERSHEY_DUPLEX, 0.48, bgr, 1, cv2.LINE_AA)
-    return stamp_bar(tile, "BAYLANDS OVERHEAD MAP  (1.3 km CIRCUIT)", f"{dist_m:.0f}/{total_m:.0f}m")
+    for idx, (lbl, val, vrgb) in enumerate(k_cards):
+        rr, cc = divmod(idx, 2)
+        cx1 = kx1 + cc * (kcw + k_gap)
+        cy_1 = k_top + rr * (kch + k_gap)
+        cv2.rectangle(canvas, (cx1, cy_1), (cx1 + kcw, cy_1 + kch), _BG_CARD_ALT, -1)
+        cv2.rectangle(canvas, (cx1, cy_1), (cx1 + kcw, cy_1 + kch), _BORDER_SUBTLE, 1)
+        queue_txt(cx1 + rx(10), cy_1 + int(kch * 0.30), lbl, "sans_bold", 10, _RGB_MUTED, "lm", floor=9)
+        queue_txt(cx1 + rx(10), cy_1 + int(kch * 0.68), val, "mono_bold", 18, vrgb, "lm", floor=12)
+
+    # ── 5) FAST CACHED ROI TRUETYPE BLIT (zero full-frame BGR<->RGB copy!) ────
+    for (tx, ty, txt, font, col, anchor) in texts:
+        _blit_text(canvas, tx, ty, txt, font, col, anchor)
+    return canvas
 
 
 class ArOverlaySmoother:
@@ -537,13 +1039,13 @@ def main() -> None:
     parser.add_argument("--record", action="store_true")
     parser.add_argument("--attach", action="store_true")
     parser.add_argument("--display", action="store_true")
-    parser.add_argument("--fps", type=int, default=0, help="Target FPS (default: 60 when --record, 30 when --display)")
+    parser.add_argument("--fps", type=int, default=0, help="Target FPS (default: 60)")
     parser.add_argument("--timeout", type=float, default=260.0)
     parser.add_argument("--fail-fast", dest="fail_fast", action="store_true", default=None, help="Abort non-recording runs on hit/crash/drift")
     parser.add_argument("--no-fail-fast", dest="fail_fast", action="store_false", help="Disable fail-fast early abort")
     args = parser.parse_args()
     if args.fps <= 0:
-        args.fps = 60 if args.record else 30
+        args.fps = 60
     if args.fail_fast is None:
         args.fail_fast = (not args.record) and (not args.attach)
 
@@ -579,10 +1081,10 @@ def main() -> None:
     from px4_msgs.msg import VehicleOdometry
 
     if not args.attach:
-        cam_fps = 60 if (args.record and args.fps >= 50) else 30
-        viz_hz = 60.0 if (args.record and args.fps >= 50) else 30.0
+        cam_fps = 60 if args.fps >= 50 else 30
+        viz_hz = 60.0 if (args.record and args.fps >= 50) else 15.0
         cmd = (
-            f"ros2 launch pursuit_bringup baylands_mission.launch.py headless:=true "
+            f"ros2 launch pursuit_bringup baylands_mission.launch.py headless:=true view:=false "
             f"depth_source:={args.depth_source} cruise_speed:={args.cruise_speed} "
             f"camera_fps:={cam_fps} viz_rate_hz:={viz_hz}"
         )
@@ -598,6 +1100,11 @@ def main() -> None:
     img_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=2)
 
     data_lock = threading.Lock()
+    fpv_event = threading.Event()
+    fpv_seq = 0
+    has_fpv_ar = False
+    last_rendered_seq = -1
+    disp_ts = collections.deque()
     data = {
         "fpv": None, "fpv_ar": None, "chase": None, "depth": None, "vmap": None, "vps": None,
         "fsm": "BOOT", "pos": None, "speed": 0.0, "roll": 0.0, "pitch": 0.0, "yaw": 90.0,
@@ -640,10 +1147,18 @@ def main() -> None:
 
     def on_img(key):
         def _cb(msg):
+            nonlocal fpv_seq, has_fpv_ar
             try:
                 im = cv_br.imgmsg_to_cv2(msg, "bgr8").copy()
                 with data_lock:
                     data[key] = im
+                    if key == "fpv_ar":
+                        has_fpv_ar = True
+                        fpv_seq += 1
+                        fpv_event.set()
+                    elif key == "fpv" and not has_fpv_ar:
+                        fpv_seq += 1
+                        fpv_event.set()
             except Exception:
                 pass
         return _cb
@@ -712,6 +1227,17 @@ def main() -> None:
         if data["fsm"] == "VALLEY_3D_PLAN":
             if abs(roll) > 65.0 or abs(pitch) > 65.0:
                 crashes += 1
+                if crashes == 1:
+                    mh = data["metrics"]
+                    t_el = (sim_t - sim_t_start) if (has_sim_clock and sim_t_start is not None) else (time.time() - t_start)
+                    print(
+                        f"[CRASH DETAIL] t={t_el:.2f}s "
+                        f"roll={roll:.1f}deg pitch={pitch:.1f}deg yaw={yaw:.1f}deg "
+                        f"v=({vx:.1f},{vy:.1f},{vz:.1f}) spd={spd:.1f} agl={float(mh.get('agl', 0.0)):.1f}m "
+                        f"min_clr={min_true_clr:.2f}m min_depth={float(mh.get('min_depth', 99.0)):.1f}m "
+                        f"wp={mh.get('wp_idx', 0)} intent={mh.get('intent', '?')}",
+                        flush=True,
+                    )
             cur_t = sim_t if has_sim_clock else time.time()
             if prev_odom_t is not None and (cur_t - prev_odom_t) >= 0.04:
                 dt = cur_t - prev_odom_t
@@ -775,10 +1301,14 @@ def main() -> None:
             str(master_mp4),
         ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    win_name = "AEGIS v9.4 - PX4 Baylands 1.3km Smooth 3D NOE"
+    win_name = "AEGIS — Autonomous Mono Flight System"
+    is_fullscreen = False
+    cached_dw, cached_dh = 1280, 720
+    last_rect_q_t = 0.0
+    disp_frames_shown = 0
     if args.display:
         cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(win_name, 1280, 720)
+        cv2.resizeWindow(win_name, 1600, 900)
 
     stop_requested = False
     def _on_sig(_s, _f):
@@ -840,13 +1370,19 @@ def main() -> None:
                         elif (sim_el - last_wp_t) > 50.0:
                             print(f"[FAIL-FAST ABORT] t={sim_el:.1f}s wp stalled at {wp_now} for >50s", flush=True)
                             break
-            time.sleep(0.004)
+            if args.display and not args.record:
+                fpv_event.wait(timeout=0.016)
+                fpv_event.clear()
+            else:
+                time.sleep(0.004)
             with data_lock:
-                fpv_im = data["fpv"].copy() if data["fpv"] is not None else None
-                chase_im = data["chase"].copy() if data["chase"] is not None else None
-                depth_im = data["depth"].copy() if data["depth"] is not None else None
-                vmap_im = data["vmap"].copy() if data["vmap"] is not None else None
-                vps_im = data["vps"].copy() if data["vps"] is not None else None
+                cur_seq = fpv_seq
+                fpv_im = data["fpv"]
+                fpv_ar_im = data["fpv_ar"]
+                chase_im = data["chase"]
+                depth_im = data["depth"]
+                vmap_im = data["vmap"]
+                vps_im = data["vps"]
 
             should_emit = False
             emit_copies = 1
@@ -861,54 +1397,61 @@ def main() -> None:
                         if sim_t - next_sim_frame_t > 0.25:
                             next_sim_frame_t = sim_t
                         should_emit = True
+                elif args.display and not args.record:
+                    if cur_seq != last_rendered_seq:
+                        last_rendered_seq = cur_seq
+                        should_emit = True
                 elif (now - last_wall_frame_t) >= frame_dt:
                     last_wall_frame_t = now
                     should_emit = True
 
             if should_emit:
+                now_fps = time.monotonic()
+                disp_ts.append(now_fps)
+                while disp_ts and (now_fps - disp_ts[0]) > 1.0:
+                    disp_ts.popleft()
+                live_fps = float(len(disp_ts) - 1) / max(1e-3, now_fps - disp_ts[0]) if len(disp_ts) >= 2 else 0.0
                 pos = data["pos"]
                 m = data["metrics"]
                 dist_m = float(m.get("dist_m", 0.0))
-                rng_m = math.hypot(goal[0] - pos[0], goal[1] - pos[1]) if pos else None
                 chase_roll_filt = 0.70 * chase_roll_filt + 0.30 * data["roll"]
                 chase_pitch_filt = 0.70 * chase_pitch_filt + 0.30 * data["pitch"]
                 t_disp = (sim_t - (sim_t_transit or sim_t_start)) if (has_sim_clock and sim_t_start is not None) else (now - (t_transit or t_start))
-                tel = {
-                    "mode": "v9.5-BAY",
-                    "state": data["fsm"],
-                    "nav_source": m.get("nav_source", "GNSS"),
-                    "feed_label": "FPV-3D",
-                    "ew_status": m.get("ew_state", "NOMINAL"),
-                    "speed_mps": data["speed"],
-                    "alt_m": m.get("agl", 0.0),
-                    "roll_deg": data["roll"],
-                    "pitch_deg": data["pitch"],
-                    "yaw_deg": data["yaw"],
-                    "range_m": rng_m,
-                    "fps": float(args.fps),
-                    "locked": bool(m.get("yolo_ok")) or data["fsm"] in ("TERMINAL_STRIKE", "IMPACT"),
-                }
-                fpv_ar = data["fpv_ar"] if data["fpv_ar"] is not None else draw_ar_path_on_fpv(fpv_im, m, ar_smoother)
-                tl = tactical_hud.render_clean_hud(fpv_ar, tel, (TILE_W, TILE_H))
-                draw_yolo_box(tl, m, fpv_im.shape[1], fpv_im.shape[0])
-                if chase_im is not None:
-                    tm = stabilize_chase_frame(chase_im, chase_roll_filt, chase_pitch_filt)
-                else:
-                    tm = tactical_hud.render_standby_frame(TILE_W, TILE_H, "CHASE CAM", "Waiting...")
-                tm = stamp_bar(tm, "3RD-PERSON CHASE CAM - STABILIZED", f"WP {m.get('wp_idx', 0)}/{max(1, m.get('wp_tot', 1)-1)}")
-                tr = cv2.resize(vmap_im, (TILE_W, TILE_H)) if vmap_im is not None else tactical_hud.render_standby_frame(TILE_W, TILE_H, "3D LIDAR", "Waiting...")
-                tr = stamp_bar(tr, "3D LIDAR POINT CLOUD + SPLINE (HEADING-LOCKED)", f"{m.get('plan_ms', 0.0):.0f} ms")
-
-                bl = render_bl_panel(depth_im, m, args.depth_source)
-                bm = render_bm_panel(vps_im, ew_hist, m)
                 clr_disp = min_true_clr if min_true_clr < 90.0 else 9.9
-                br = render_br_panel(ortho_bg, meta, dem_tuple, list(trail_3d), list(spoof_trail), pos, data["yaw"], data["fsm"], data["speed"], m, dist_m, total_m, clr_disp, obs_hits)
+                common_args = dict(
+                    fpv_im=fpv_im,
+                    fpv_ar_im=fpv_ar_im,
+                    chase_im=chase_im,
+                    vmap_im=vmap_im,
+                    depth_im=depth_im,
+                    vps_im=vps_im,
+                    ortho_raw=ortho,
+                    meta=meta,
+                    dem_tuple=dem_tuple,
+                    trail_3d=list(trail_3d),
+                    spoof_trail=list(spoof_trail),
+                    ew_hist=list(ew_hist),
+                    pos=pos,
+                    yaw_deg=data["yaw"],
+                    roll_filt=chase_roll_filt,
+                    pitch_filt=chase_pitch_filt,
+                    fsm=data["fsm"],
+                    speed=data["speed"],
+                    metrics=m,
+                    dist_m=dist_m,
+                    total_m=total_m,
+                    t_disp=max(0.0, t_disp),
+                    depth_src=args.depth_source,
+                    min_true_clr=clr_disp,
+                    obs_hits=obs_hits,
+                    ar_smoother=ar_smoother,
+                    live_fps=live_fps,
+                )
 
-                banner = make_banner(dist_m, total_m, max(0.0, t_disp), args.depth_source, data["fsm"], m, obs_hits)
-                canvas = np.vstack([banner, np.hstack([tl, tm, tr]), np.hstack([bl, bm, br])])
-
+                canvas_1080 = None
                 if ff_proc is not None and ff_proc.stdin is not None:
-                    raw_bytes = canvas.tobytes()
+                    canvas_1080 = compose_teaser_frame(1920, 1080, **common_args)
+                    raw_bytes = canvas_1080.tobytes()
                     for _ in range(emit_copies):
                         try:
                             ff_proc.stdin.write(raw_bytes)
@@ -916,9 +1459,33 @@ def main() -> None:
                         except BrokenPipeError:
                             break
                 if args.display:
-                    cv2.imshow(win_name, cv2.resize(canvas, (1280, 720), interpolation=cv2.INTER_AREA))
-                    if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
+                    # Always preserve strict 16:9 aspect ratio (fixes fullscreen gray letterboxing)
+                    if is_fullscreen:
+                        dw, dh = 1920, 1080
+                    else:
+                        if (now - last_rect_q_t) >= 0.25:
+                            last_rect_q_t = now
+                            try:
+                                _, _, rw_q, rh_q = cv2.getWindowImageRect(win_name)
+                                if rw_q >= 960 and rh_q >= 540:
+                                    cached_dw = int(max(960, min(1920, rw_q)))
+                                    cached_dh = int(round(cached_dw * 9.0 / 16.0))
+                            except Exception:
+                                pass
+                        dw, dh = cached_dw, cached_dh
+                    disp_frame = canvas_1080 if (canvas_1080 is not None and dw == 1920 and dh == 1080) else compose_teaser_frame(dw, dh, **common_args)
+                    cv2.imshow(win_name, disp_frame)
+                    disp_frames_shown += 1
+                    key = cv2.waitKey(1) & 0xFF
+                    if key in (ord("q"), 27):
                         break
+                    if key in (ord("f"), ord("F")):
+                        is_fullscreen = not is_fullscreen
+                        cv2.setWindowProperty(
+                            win_name,
+                            cv2.WND_PROP_FULLSCREEN,
+                            cv2.WINDOW_FULLSCREEN if is_fullscreen else cv2.WINDOW_NORMAL,
+                        )
 
             # Stop cleanly 1.5s sim-time after IMPACT (NO synthetic end-card!)
             if (not args.attach) and data["impact"]:
@@ -979,7 +1546,7 @@ def main() -> None:
         f"yaw_rate_p95={yr_p95:.1f}deg/s az_p95={az_p95:.2f}m/s2 rtf={rtf:.2f}x fps={args.fps} "
         f"nav_err_p50={nav_p50:.2f}m vps_err_p50={vps_p50:.2f}m vps_corr_p50={corr_p50:.2f} "
         f"ar_jitter_p95={ar_j_p95:.1f}px alt_err_p50={alt_e_p50:.2f}m "
-        f"infer_p50={inf_p50:.1f}ms plan_p50={pln_p50:.2f}ms tgt_xy={data['metrics'].get('tgt_xy', goal)} frames={frames_written}"
+        f"infer_p50={inf_p50:.1f}ms plan_p50={pln_p50:.2f}ms tgt_xy={data['metrics'].get('tgt_xy', goal)} frames={frames_written if args.record else disp_frames_shown}"
     )
     if hit_samples:
         print(f"[BAYLANDS v10.0 HIT SAMPLES] {hit_samples}")

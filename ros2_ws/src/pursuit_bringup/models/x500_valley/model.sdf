@@ -6,12 +6,39 @@
     </include>
     <enable_wind>true</enable_wind>
 
+    <!-- 2-axis Roll+Pitch horizon-locked gimbal (keeps mono/RGBD camera 100% level at -45° pitch & 40° bank) -->
+    <link name="gimbal_roll_link">
+      <pose relative_to="base_link">.14 0 .20 0 0 0</pose>
+      <inertial>
+        <mass>0.01</mass>
+        <inertia>
+          <ixx>0.00001</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>0.00001</iyy><iyz>0</iyz><izz>0.00001</izz>
+        </inertia>
+      </inertial>
+      <gravity>false</gravity>
+    </link>
+    <joint name="GimbalRollJoint" type="revolute">
+      <parent>base_link</parent>
+      <child>gimbal_roll_link</child>
+      <axis>
+        <xyz>1 0 0</xyz>
+        <limit>
+          <lower>-1.2</lower>
+          <upper>1.2</upper>
+        </limit>
+        <dynamics>
+          <damping>0.02</damping>
+        </dynamics>
+      </axis>
+    </joint>
+
     <!-- Forward RGB + separate Depth cameras on the exact same optical mount.
          Separate sensors avoid Gazebo Harmonic Ogre2 headless rgbd_camera black-RGB bug. -->
     <link name="rgbd_cam_link">
-      <pose relative_to="base_link">.14 0 .20 0 0 0</pose>
+      <pose relative_to="gimbal_roll_link">0 0 0 0 0 0</pose>
       <inertial>
-        <mass>0.03</mass>
+        <mass>0.01</mass>
         <inertia>
           <ixx>0.00001</ixx><ixy>0</ixy><ixz>0</ixz>
           <iyy>0.00001</iyy><iyz>0</iyz><izz>0.00001</izz>
@@ -57,10 +84,41 @@
         <topic>valley_depth</topic>
       </sensor>
     </link>
-    <joint name="RgbdCameraJoint" type="fixed">
-      <parent>base_link</parent>
+    <joint name="GimbalPitchJoint" type="revolute">
+      <parent>gimbal_roll_link</parent>
       <child>rgbd_cam_link</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit>
+          <lower>-1.2</lower>
+          <upper>0.9</upper>
+        </limit>
+        <dynamics>
+          <damping>0.02</damping>
+        </dynamics>
+      </axis>
     </joint>
+
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>GimbalRollJoint</joint_name>
+      <topic>/gimbal/roll_cmd</topic>
+      <p_gain>45.0</p_gain>
+      <i_gain>0.0</i_gain>
+      <d_gain>1.5</d_gain>
+      <cmd_max>12.0</cmd_max>
+      <cmd_min>-12.0</cmd_min>
+      <use_velocity_commands>true</use_velocity_commands>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>GimbalPitchJoint</joint_name>
+      <topic>/gimbal/pitch_cmd</topic>
+      <p_gain>45.0</p_gain>
+      <i_gain>0.0</i_gain>
+      <d_gain>1.5</d_gain>
+      <cmd_max>12.0</cmd_max>
+      <cmd_min>-12.0</cmd_min>
+      <use_velocity_commands>true</use_velocity_commands>
+    </plugin>
 
     <!-- Downward nadir camera (5 Hz, 105 deg HFOV) for live Zero-GPS SAT-NCC map-matching -->
     <link name="down_cam_link">
